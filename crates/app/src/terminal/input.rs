@@ -9,7 +9,8 @@ use myterm_core::Snapshot;
 use myterm_core::alacritty_terminal::term::TermMode;
 
 use super::{keys, mouse_report};
-use crate::{Message, OptionAsMeta, Settings};
+use crate::config::OptionAsMeta;
+use crate::{Message, Settings};
 
 /// Input state kept between events.
 #[derive(Default)]

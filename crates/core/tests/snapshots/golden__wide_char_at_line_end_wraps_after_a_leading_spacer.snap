@@ -5,7 +5,7 @@ expression: out
 -- 5 columns
 |abcd
 |中!
-cursor: Some(SnapshotCursor { row: 1, col: 3, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 3, shape: Block, blinking: false })
 0:4..5 Flags(WRAPLINE | LEADING_WIDE_CHAR_SPACER)
 1:0..1 Flags(WIDE_CHAR)
 1:1..2 Flags(WIDE_CHAR_SPACER)
@@ -13,6 +13,6 @@ cursor: Some(SnapshotCursor { row: 1, col: 3, shape: Block })
 -- widened to 8 columns
 |abcd中!
 |
-cursor: Some(SnapshotCursor { row: 0, col: 7, shape: Block })
+cursor: Some(SnapshotCursor { row: 0, col: 7, shape: Block, blinking: false })
 0:4..5 Flags(WIDE_CHAR)
 0:5..6 Flags(WIDE_CHAR_SPACER)

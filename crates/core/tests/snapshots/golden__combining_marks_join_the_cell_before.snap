@@ -4,7 +4,7 @@ expression: "golden(6, 2, \"e\\u{301}中\\u{301}abe\\u{301}\".as_bytes())"
 ---
 |é中́abé
 |
-cursor: Some(SnapshotCursor { row: 0, col: 5, shape: Block })
+cursor: Some(SnapshotCursor { row: 0, col: 5, shape: Block, blinking: false })
 0:1..2 Flags(WIDE_CHAR)
 0:2..3 Flags(WIDE_CHAR_SPACER)
 0:0 zerowidth=['\u{301}']

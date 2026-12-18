@@ -30,7 +30,7 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{ClipboardType, Config, TermDamage, TermMode, point_to_viewport};
-use alacritty_terminal::vte::ansi::{CursorShape, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor, Rgb};
 use crossbeam_channel::{Receiver, Sender};
 
 mod pty;
@@ -92,6 +92,8 @@ pub struct PaneConfig {
     pub size: PaneSize,
     /// Scrollback cap in lines. Default 10,000.
     pub scrollback_lines: usize,
+    /// Cursor style until the program sets one (DECSCUSR). Default: steady block.
+    pub cursor: CursorStyle,
     /// Inject the zsh shell-integration shims through `ZDOTDIR` (see `shell/zsh`).
     pub shell_integration: bool,
 }
@@ -110,6 +112,7 @@ impl Default for PaneConfig {
                 cell_height: 16,
             },
             scrollback_lines: 10_000,
+            cursor: CursorStyle::default(),
             shell_integration: true,
         }
     }
@@ -184,6 +187,8 @@ pub struct SnapshotCursor {
     pub row: usize,
     pub col: usize,
     pub shape: CursorShape,
+    /// The program or the default style asks for a blinking cursor.
+    pub blinking: bool,
 }
 
 /// Terminal state without a PTY: the parser plus `alacritty_terminal`'s grid,
@@ -317,12 +322,14 @@ impl Terminal {
             cells.extend_from_slice(&grid[Line(row as i32 - offset as i32)][..]);
         }
         let cursor = content.cursor;
+        let blinking = self.term.cursor_style().blinking;
         snapshot.cursor = point_to_viewport(offset, cursor.point)
             .filter(|point| point.line < rows && cursor.shape != CursorShape::Hidden)
             .map(|point| SnapshotCursor {
                 row: point.line,
                 col: point.column.0,
                 shape: cursor.shape,
+                blinking,
             });
         snapshot.mode = content.mode;
         snapshot.display_offset = offset;
@@ -335,6 +342,18 @@ impl Terminal {
     /// Default colors (from the theme) used to answer OSC 4/10/11 queries.
     pub fn set_palette(&mut self, colors: Colors) {
         self.palette = colors;
+    }
+
+    /// Settings that can change while the pane runs: the scrollback cap (a smaller cap
+    /// drops the oldest lines) and the cursor style used until the program sets one.
+    /// Call [`Pane::update_snapshot`] afterwards: this sends no wake-up.
+    pub fn set_options(&mut self, scrollback_lines: usize, cursor: CursorStyle) {
+        self.scrollback_lines = scrollback_lines;
+        self.term.set_options(Config {
+            scrolling_history: scrollback_lines,
+            default_cursor_style: cursor,
+            ..Default::default()
+        });
     }
 
     pub fn term(&self) -> &Term {
@@ -419,7 +438,8 @@ impl Pane {
     pub fn spawn(config: PaneConfig, sink: EventSink) -> std::io::Result<Pane> {
         let (master, mut child) = pty::spawn(&config)?;
         let pid = child.id();
-        let terminal = Terminal::new(config.size, config.scrollback_lines);
+        let mut terminal = Terminal::new(config.size, config.scrollback_lines);
+        terminal.set_options(config.scrollback_lines, config.cursor);
         let terminal = Arc::new(FairMutex::new(terminal));
         let dirty = Arc::new(AtomicBool::new(false));
         let (input, queued) = crossbeam_channel::unbounded::<Cow<'static, [u8]>>();

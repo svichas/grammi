@@ -2,31 +2,51 @@
 //!
 //! Debug flags: `--bench-startup` exits once the first frame with shell output
 //! is drawn; `--screenshot <path> [--script <file>]` types the script, waits for
-//! the output to settle, saves a PNG of the window and exits.
+//! the output to settle, saves a PNG of the window and exits; `--focused` draws as
+//! if the window had keyboard focus, without taking it.
 
+mod config;
 mod script;
 mod terminal;
+mod theme;
 
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use iced::futures::channel::mpsc::{self, UnboundedSender};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::key::Named;
 use iced::widget::container;
-use iced::{Element, Padding, Size, Subscription, Task, window};
+use iced::{Element, Font, Padding, Size, Subscription, Task, keyboard, window};
 use myterm_core::alacritty_terminal::grid::Scroll;
 use myterm_core::alacritty_terminal::term::TermMode;
-use myterm_core::alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
+use myterm_core::alacritty_terminal::vte::ansi::{
+    Color as AnsiColor, CursorShape, CursorStyle, NamedColor,
+};
 use myterm_core::{EventSink, Pane, PaneConfig, PaneEvent, PaneSize, Snapshot};
 use tracing_subscriber::EnvFilter;
 
-/// Window padding (BRIEF §5), plus room at the top for the traffic lights of the merged title bar.
-const PADDING: f32 = 12.0;
+use config::Config;
+use terminal::Look;
+use theme::Theme;
+
+/// Room at the top for the traffic lights of the merged title bar, above the padding.
 const TITLE_BAR: f32 = 28.0;
+/// Font zoom limits, in points.
+const FONT_SIZES: (f32, f32) = (6.0, 72.0);
+/// Half a blink period.
+const BLINK: Duration = Duration::from_millis(530);
+/// The bundled JetBrains Mono (OFL, `assets/fonts`), the default font.
+const FONTS: [&[u8]; 4] = [
+    include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono-Bold.ttf"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono-Italic.ttf"),
+    include_bytes!("../../../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
+];
 
 fn main() -> iced::Result {
     let filter = EnvFilter::try_from_env("MYTERM_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
@@ -36,7 +56,10 @@ fn main() -> iced::Result {
         std::process::exit(2);
     });
 
-    iced::application(move || App::new(args.clone()), App::update, App::view)
+    let app = iced::application(move || App::new(args.clone()), App::update, App::view);
+    FONTS
+        .into_iter()
+        .fold(app, |app, font| app.font(font))
         .title(App::title)
         .subscription(App::subscription)
         .style(App::style)
@@ -57,6 +80,8 @@ struct Args {
     bench_startup: bool,
     screenshot: Option<PathBuf>,
     script: Vec<script::Step>,
+    /// Draw as if focused: scripted windows open in the background.
+    focused: bool,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -64,6 +89,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bench-startup" => parsed.bench_startup = true,
+            "--focused" => parsed.focused = true,
             "--screenshot" => {
                 parsed.screenshot = Some(args.next().ok_or("--screenshot needs a path")?.into())
             }
@@ -78,27 +104,40 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(parsed)
 }
 
-/// Settings the terminal's input follows. M2 loads them from config.toml.
+/// Settings the terminal's input follows, from config.toml.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Settings {
     /// `terminal.option_as_meta`.
-    option_as_meta: OptionAsMeta,
+    option_as_meta: config::OptionAsMeta,
 }
 
-/// Which Option keys act as Meta (Esc + key) instead of typing macOS's Option characters.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)] // only the default until M2 reads config.toml
-enum OptionAsMeta {
-    None,
-    #[default]
-    Left,
-    Right,
-    Both,
+/// App commands bound to keys (BRIEF §6); the script and, from M5, the palette run them by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    OpenConfig,
+}
+
+impl Action {
+    pub fn from_name(name: &str) -> Option<Action> {
+        Some(match name {
+            "zoom_in" => Action::ZoomIn,
+            "zoom_out" => Action::ZoomOut,
+            "zoom_reset" => Action::ZoomReset,
+            "open_config" => Action::OpenConfig,
+            _ => return None,
+        })
+    }
 }
 
 struct App {
     args: Args,
+    config: Config,
+    config_path: PathBuf,
     settings: Settings,
+    look: Look,
     pane: Option<Pane>,
     snapshot: Snapshot,
     size: PaneSize,
@@ -125,6 +164,9 @@ enum Message {
     Scale(f32),
     /// The window gained (`true`) or lost keyboard focus.
     Focused(bool),
+    Action(Action),
+    /// Half a cursor blink period passed.
+    Blink,
     /// `--script` typed everything and the output settled.
     ScriptDone,
     Frame,
@@ -132,9 +174,17 @@ enum Message {
 
 impl App {
     fn new(args: Args) -> (Self, Task<Message>) {
+        let config_path = config::path();
+        let config = config::load(&config_path).unwrap_or_else(|err| {
+            tracing::warn!("{err}; using the default settings");
+            Config::default()
+        });
         let app = App {
             args,
-            settings: Settings::default(),
+            settings: settings(&config),
+            look: look(&config),
+            config,
+            config_path,
             pane: None,
             snapshot: Snapshot::default(),
             size: PaneConfig::default().size,
@@ -170,7 +220,10 @@ impl App {
             Message::Pane(PaneEvent::Exited(_)) => return iced::exit(),
             // Bell, OSC 52 and shell-integration markers come in later milestones.
             Message::Pane(_) => {}
-            Message::Input(bytes) => self.write(bytes),
+            Message::Input(bytes) => {
+                self.look.cursor_on = true;
+                self.write(bytes);
+            }
             Message::Key(key) => {
                 if let Some(bytes) = terminal::encode_named(key, self.snapshot.mode) {
                     self.write(bytes);
@@ -188,14 +241,18 @@ impl App {
                 }
             }
             Message::Scale(scale) => self.scale = scale,
+            Message::Focused(_) if self.args.focused => {}
             Message::Focused(focused) => {
                 self.focused = focused;
+                self.look.cursor_on = true;
                 if let Some(pane) = &self.pane
                     && self.snapshot.mode.contains(TermMode::FOCUS_IN_OUT)
                 {
                     pane.write(if focused { &b"\x1b[I"[..] } else { b"\x1b[O" });
                 }
             }
+            Message::Action(action) => self.run(action),
+            Message::Blink => self.look.cursor_on = !self.look.cursor_on,
             Message::ScriptDone => {
                 if let Some(path) = self.args.screenshot.clone() {
                     return window::latest()
@@ -211,6 +268,20 @@ impl App {
             Message::Frame => return iced::exit(),
         }
         Task::none()
+    }
+
+    fn run(&mut self, action: Action) {
+        let size = self.config.font.size;
+        match action {
+            Action::ZoomIn => self.look.font_size = (self.look.font_size + 1.0).min(FONT_SIZES.1),
+            Action::ZoomOut => self.look.font_size = (self.look.font_size - 1.0).max(FONT_SIZES.0),
+            Action::ZoomReset => self.look.font_size = size.clamp(FONT_SIZES.0, FONT_SIZES.1),
+            Action::OpenConfig => {
+                if let Err(err) = config::open(&self.config_path) {
+                    tracing::error!("cannot open {}: {err}", self.config_path.display());
+                }
+            }
+        }
     }
 
     /// Send input to the program, scrolling back to the bottom first like other terminals do.
@@ -243,7 +314,11 @@ impl App {
         };
         match Pane::spawn(
             PaneConfig {
+                program: self.config.shell.program.clone(),
                 size: self.size,
+                scrollback_lines: self.config.terminal.scrollback_lines,
+                cursor: cursor_style(&self.config.cursor),
+                shell_integration: self.config.shell.integration,
                 ..PaneConfig::default()
             },
             sink,
@@ -261,26 +336,34 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let padding = self.config.window.padding;
         container(terminal::View::new(
             &self.snapshot,
             self.size,
             self.scale,
             self.focused,
             self.settings,
+            &self.look,
         ))
         .padding(Padding {
-            top: TITLE_BAR + PADDING,
-            ..Padding::new(PADDING)
+            top: TITLE_BAR + padding,
+            ..Padding::new(padding)
         })
         .into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let events = Subscription::run(channel);
-        if self.has_output {
-            return Subscription::batch([events, window::frames().map(|_| Message::Frame)]);
+        let mut subscriptions = vec![
+            Subscription::run(channel),
+            keyboard::listen().filter_map(shortcut),
+        ];
+        if self.focused && self.snapshot.cursor.is_some_and(|cursor| cursor.blinking) {
+            subscriptions.push(Subscription::run(blink));
         }
-        events
+        if self.has_output {
+            subscriptions.push(window::frames().map(|_| Message::Frame));
+        }
+        Subscription::batch(subscriptions)
     }
 
     fn title(&self) -> String {
@@ -288,12 +371,78 @@ impl App {
     }
 
     fn style(&self, _theme: &iced::Theme) -> iced::theme::Style {
-        let named = |name| terminal::color(AnsiColor::Named(name), &self.snapshot.colors);
+        let named = |name| {
+            terminal::color(
+                AnsiColor::Named(name),
+                &self.snapshot.colors,
+                &self.look.theme,
+            )
+        };
         iced::theme::Style {
             background_color: named(NamedColor::Background),
             text_color: named(NamedColor::Foreground),
         }
     }
+}
+
+fn settings(config: &Config) -> Settings {
+    Settings {
+        option_as_meta: config.terminal.option_as_meta,
+    }
+}
+
+/// The font and theme `config` asks for, at zoom 0.
+fn look(config: &Config) -> Look {
+    // shortcut: leaks the family name (a few bytes) per config load; intern it if reloads get frequent.
+    let family: &'static str = Box::leak(config.font.family.clone().into_boxed_str());
+    Look {
+        font: Font::with_name(family),
+        font_size: config.font.size.clamp(FONT_SIZES.0, FONT_SIZES.1),
+        line_height: config.font.line_height,
+        theme: Theme::default(),
+        cursor_on: true,
+    }
+}
+
+fn cursor_style(cursor: &config::Cursor) -> CursorStyle {
+    CursorStyle {
+        shape: match cursor.style {
+            config::CursorStyle::Block => CursorShape::Block,
+            config::CursorStyle::Bar => CursorShape::Beam,
+            config::CursorStyle::Underline => CursorShape::Underline,
+        },
+        blinking: cursor.blink,
+    }
+}
+
+/// The action for a key press the terminal left alone: the Cmd shortcuts.
+// shortcut: fixed bindings; make them configurable with the palette's actions in M5.
+fn shortcut(event: keyboard::Event) -> Option<Message> {
+    let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        return None;
+    };
+    let keyboard::Key::Character(c) = key.as_ref() else {
+        return None;
+    };
+    let action = match c {
+        "=" | "+" => Action::ZoomIn,
+        "-" => Action::ZoomOut,
+        "0" => Action::ZoomReset,
+        "," => Action::OpenConfig,
+        _ => return None,
+    };
+    modifiers.command().then_some(Message::Action(action))
+}
+
+/// Ticks every [`BLINK`] while subscribed. The thread ends at the first tick after.
+fn blink() -> impl Stream<Item = Message> {
+    let (tx, rx) = mpsc::unbounded();
+    std::thread::spawn(move || {
+        while tx.unbounded_send(Message::Blink).is_ok() {
+            std::thread::sleep(BLINK);
+        }
+    });
+    rx
 }
 
 /// A channel into the app. Its first message carries the sender; the pane's

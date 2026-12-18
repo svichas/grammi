@@ -6,20 +6,20 @@ expression: out
 |$ ls
 |0123456789
 |abcde
-cursor: Some(SnapshotCursor { row: 2, col: 5, shape: Block })
+cursor: Some(SnapshotCursor { row: 2, col: 5, shape: Block, blinking: false })
 1:9..10 Flags(WRAPLINE)
 
 -- 20x3
 |$ ls
 |0123456789abcde
 |
-cursor: Some(SnapshotCursor { row: 1, col: 15, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 15, shape: Block, blinking: false })
 
 -- 4x3
 |89ab
 |cde
 |
-cursor: Some(SnapshotCursor { row: 1, col: 3, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 3, shape: Block, blinking: false })
 history: 3, offset: 0
 0:3..4 Flags(WRAPLINE)
 
@@ -27,6 +27,6 @@ history: 3, offset: 0
 |0123456789
 |abcde
 |
-cursor: Some(SnapshotCursor { row: 1, col: 5, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 5, shape: Block, blinking: false })
 history: 1, offset: 0
 0:9..10 Flags(WRAPLINE)

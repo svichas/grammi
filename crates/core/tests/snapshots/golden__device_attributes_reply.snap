@@ -3,5 +3,5 @@ source: crates/core/tests/golden.rs
 expression: "golden(10, 1, b\"\\x1b[c\")"
 ---
 |
-cursor: Some(SnapshotCursor { row: 0, col: 0, shape: Block })
+cursor: Some(SnapshotCursor { row: 0, col: 0, shape: Block, blinking: false })
 replies: "\u{1b}[?6c"

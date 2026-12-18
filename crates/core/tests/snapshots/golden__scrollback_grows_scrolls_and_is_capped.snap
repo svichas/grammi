@@ -5,7 +5,7 @@ expression: out
 -- 4 lines on 2 rows
 |l2
 |l3
-cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block, blinking: false })
 history: 2, offset: 0
 
 -- scrolled up 1
@@ -29,7 +29,7 @@ history: 3, offset: 3
 -- history capped at 3 lines
 |l8
 |l9
-cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block, blinking: false })
 history: 3, offset: 0
 
 -- top of the capped history

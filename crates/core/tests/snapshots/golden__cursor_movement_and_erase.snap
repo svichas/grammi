@@ -6,4 +6,4 @@ expression: "golden(8, 4, bytes)"
 |bbb
 |
 |    X
-cursor: Some(SnapshotCursor { row: 3, col: 5, shape: Block })
+cursor: Some(SnapshotCursor { row: 3, col: 5, shape: Block, blinking: false })

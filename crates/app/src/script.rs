@@ -6,6 +6,7 @@
 //!   or up into history when negative. On the alternate screen (less, man) it sends arrow keys.
 //! - `key <name>` presses one key: `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`,
 //!   `PageDown`, `Insert`, `Delete`, `Enter`, `Tab`, `Escape`, `Backspace` or `F1` to `F12`.
+//! - `action <name>` runs an app action, e.g. `zoom_in` (see [`Action::from_name`]).
 //! - Any other line is typed as-is, with no newline added, after expanding `\n`, `\r`,
 //!   `\e` (Esc), `\t` and `\\`. So `ls -la\n` runs a command and `printf '\\e[1mbold\\n'\n`
 //!   types shell escapes.
@@ -18,7 +19,7 @@ use std::time::Duration;
 use iced::futures::channel::mpsc::UnboundedSender;
 use iced::keyboard::key::Named;
 
-use crate::Message;
+use crate::{Action, Message};
 
 /// Output must be quiet this long before the script starts and before it ends.
 const IDLE: Duration = Duration::from_millis(300);
@@ -30,6 +31,7 @@ pub enum Step {
     /// Lines down; negative is up, into history.
     Scroll(i32),
     Key(Named),
+    Action(Action),
 }
 
 /// Parses a script. A line that isn't a valid directive is typed.
@@ -46,6 +48,7 @@ pub fn parse(src: &str) -> Vec<Step> {
                     .map(|ms| Step::Sleep(Duration::from_millis(ms))),
                 "scroll" => arg.parse().ok().map(Step::Scroll),
                 "key" => key(arg).map(Step::Key),
+                "action" => Action::from_name(arg).map(Step::Action),
                 _ => None,
             }
             .unwrap_or_else(|| Step::Type(unescape(line)))
@@ -104,6 +107,7 @@ pub fn run(steps: Vec<Step>, tx: UnboundedSender<Message>, output: Arc<AtomicU64
                 // The wheel counts lines up, the script down.
                 Step::Scroll(lines) => Message::Scroll(lines.saturating_neg()),
                 Step::Key(key) => Message::Key(key),
+                Step::Action(action) => Message::Action(action),
             };
             let _ = tx.unbounded_send(message);
         }
@@ -144,8 +148,9 @@ mod tests {
 
     #[test]
     fn parses_scroll_and_key_directives() {
-        let steps =
-            parse("scroll -100\nscroll 20\nkey Up\nkey F12\nkey PageDown\nkey Nope\nscroll up\n");
+        let steps = parse(
+            "scroll -100\nscroll 20\nkey Up\nkey F12\nkey PageDown\nkey Nope\nscroll up\naction zoom_in\naction nope\n",
+        );
         assert_eq!(
             steps,
             [
@@ -156,6 +161,8 @@ mod tests {
                 Step::Key(Named::PageDown),
                 Step::Type(b"key Nope".to_vec()),
                 Step::Type(b"scroll up".to_vec()),
+                Step::Action(Action::ZoomIn),
+                Step::Type(b"action nope".to_vec()),
             ]
         );
     }

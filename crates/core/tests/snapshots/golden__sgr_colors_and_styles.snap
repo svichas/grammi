@@ -5,7 +5,7 @@ expression: "golden(24, 3, bytes.as_bytes())"
 |redgreen 256 rgb
 |BIUR all
 |
-cursor: Some(SnapshotCursor { row: 1, col: 8, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 8, shape: Block, blinking: false })
 0:0..3 fg=Named(Red)
 0:3..8 fg=Named(Red) bg=Named(Green)
 0:9..12 fg=Indexed(208)

@@ -3,5 +3,5 @@ source: crates/core/tests/golden.rs
 expression: "golden(10, 1, b\"\\x1b]0;my title\\x07\\x07\")"
 ---
 |
-cursor: Some(SnapshotCursor { row: 0, col: 0, shape: Block })
+cursor: Some(SnapshotCursor { row: 0, col: 0, shape: Block, blinking: false })
 events: [Title(Some("my title")), Bell]

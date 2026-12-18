@@ -1,0 +1,28 @@
+# myterm settings. Saved changes apply right away. Every key is optional: delete
+# one to get its default back.
+
+[font]
+family = "JetBrains Mono"
+size = 14
+line_height = 1.2
+
+[theme]
+name = "auto"            # follows macOS light/dark
+
+[window]
+padding = 12
+dim_inactive_panes = true
+
+[cursor]
+style = "block"          # block | bar | underline
+blink = false
+
+[terminal]
+scrollback_lines = 10000
+option_as_meta = "left"  # none | left | right | both
+copy_on_select = false
+confirm_multiline_paste = true
+
+[shell]
+program = "/bin/zsh"
+integration = true

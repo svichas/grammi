@@ -4,11 +4,11 @@ expression: out
 ---
 -- OSC 4 (color 1), 10 (fg) and 11 (bg) set
 |
-cursor: Some(SnapshotCursor { row: 0, col: 0, shape: Block })
+cursor: Some(SnapshotCursor { row: 0, col: 0, shape: Block, blinking: false })
 colors: 1=#ff0000 256=#aabbcc 257=#010203
 
 -- OSC 111 resets bg: the query gets the theme's
 |
-cursor: Some(SnapshotCursor { row: 0, col: 0, shape: Block })
+cursor: Some(SnapshotCursor { row: 0, col: 0, shape: Block, blinking: false })
 colors: 1=#ff0000 256=#aabbcc
 replies: "\u{1b}]11;rgb:1212/3434/5656\u{7}"

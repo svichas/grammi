@@ -4,4 +4,4 @@ expression: report(&mut term)
 ---
 |    alt
 |
-cursor: Some(SnapshotCursor { row: 0, col: 7, shape: Block })
+cursor: Some(SnapshotCursor { row: 0, col: 7, shape: Block, blinking: false })

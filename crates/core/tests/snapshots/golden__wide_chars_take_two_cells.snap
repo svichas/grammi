@@ -3,7 +3,7 @@ source: crates/core/tests/golden.rs
 expression: "golden(10, 1, \"中😀!\".as_bytes())"
 ---
 |中😀!
-cursor: Some(SnapshotCursor { row: 0, col: 5, shape: Block })
+cursor: Some(SnapshotCursor { row: 0, col: 5, shape: Block, blinking: false })
 0:0..1 Flags(WIDE_CHAR)
 0:1..2 Flags(WIDE_CHAR_SPACER)
 0:2..3 Flags(WIDE_CHAR)

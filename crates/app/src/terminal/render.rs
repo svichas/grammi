@@ -25,16 +25,11 @@ use myterm_core::Snapshot;
 use myterm_core::alacritty_terminal::term::cell::{Cell, Flags};
 use myterm_core::alacritty_terminal::vte::ansi::{self, CursorShape, NamedColor};
 
-use super::colors;
-
-// shortcut: fixed font, size and line height; bundled JetBrains Mono, config and zoom come in M2.
-const FONT: Font = Font::with_name("Menlo");
-const FONT_SIZE: f32 = 14.0;
-const LINE_HEIGHT: f32 = 1.2;
+use super::{Look, colors};
 
 /// One cell in logical pixels, measured from the font.
-pub fn measure_cell() -> Size {
-    <Renderer as text::Renderer>::Paragraph::with_text(text("m", FONT)).min_bounds()
+pub fn measure_cell(look: &Look) -> Size {
+    <Renderer as text::Renderer>::Paragraph::with_text(text("m", look.font, look)).min_bounds()
 }
 
 /// Draw `snapshot` into `bounds`, one `cell` per grid cell. `focused`: the window has focus.
@@ -44,14 +39,18 @@ pub fn draw(
     cell: Size,
     snapshot: &Snapshot,
     focused: bool,
+    look: &Look,
 ) {
     let start = Instant::now();
-    let palette = &snapshot.colors;
-    let named = |name| colors::resolve(ansi::Color::Named(name), palette);
+    let (palette, theme) = (&snapshot.colors, &look.theme);
+    let named = |name| colors::resolve(ansi::Color::Named(name), palette, theme);
     let (default_bg, cursor_color) = (named(NamedColor::Background), named(NamedColor::Cursor));
     let t = stroke(cell);
     // Row, columns (two on a wide char) and shape; without focus it is always hollow.
-    let cursor = snapshot.cursor.filter(|k| k.shape != CursorShape::Hidden);
+    // A blinking cursor is hidden in the off phase of the blink.
+    let cursor = snapshot.cursor;
+    let cursor =
+        cursor.filter(|k| k.shape != CursorShape::Hidden && (look.cursor_on || !k.blinking));
     let cursor = cursor.map(|k| {
         let under = snapshot.rows.get(k.row).and_then(|cells| cells.get(k.col));
         let wide = under.is_some_and(|c| c.flags.contains(Flags::WIDE_CHAR));
@@ -79,8 +78,9 @@ pub fn draw(
         // Background run not drawn yet: first column and color.
         let mut bg_run: Option<(usize, Color)> = None;
         for (col, c) in cells.iter().enumerate() {
-            let fg_of = |color| colors::foreground(color, c.flags.contains(Flags::DIM), palette);
-            let (mut fg, mut bg) = (fg_of(c.fg), colors::resolve(c.bg, palette));
+            let dim = c.flags.contains(Flags::DIM);
+            let fg_of = |color| colors::foreground(color, dim, palette, theme);
+            let (mut fg, mut bg) = (fg_of(c.fg), colors::resolve(c.bg, palette, theme));
             if c.flags.contains(Flags::INVERSE) {
                 (fg, bg) = (bg, fg);
             }
@@ -116,7 +116,7 @@ pub fn draw(
             }
             let drawn = procedural(c.c, r, t, |q, alpha| quads.push((q, fg.scale_alpha(alpha))));
             if !drawn {
-                push_glyph(&mut runs, col, c, fg, font(c.flags));
+                push_glyph(&mut runs, col, c, fg, font(look.font, c.flags));
             }
         }
         if let Some((start, color)) = bg_run {
@@ -152,7 +152,12 @@ pub fn draw(
         }
         for run in runs.drain(..) {
             let x = bounds.x + (run.col as f32 + run.cells as f32 / 2.0) * cell.width;
-            renderer.fill_text(text(run.text, run.font), Point::new(x, y), run.fg, bounds);
+            renderer.fill_text(
+                text(run.text, run.font, look),
+                Point::new(x, y),
+                run.fg,
+                bounds,
+            );
         }
     }
     let micros = start.elapsed().as_micros() as u64;
@@ -167,8 +172,8 @@ fn fill(renderer: &mut Renderer, bounds: Rectangle, color: Color) {
     renderer.fill_quad(quad, color);
 }
 
-fn font(flags: Flags) -> Font {
-    let mut font = FONT;
+fn font(base: Font, flags: Flags) -> Font {
+    let mut font = base;
     if flags.contains(Flags::BOLD) {
         font.weight = Weight::Bold;
     }
@@ -181,12 +186,12 @@ fn font(flags: Flags) -> Font {
 /// Text centered on a point at the top of its row. Unbounded, so it never wraps, but
 /// finite: the renderer scales bounds by a matrix, where 0 × ∞ would make them NaN
 /// (zero width, one glyph per line).
-fn text<T>(content: T, font: Font) -> text::Text<T> {
+fn text<T>(content: T, font: Font, look: &Look) -> text::Text<T> {
     text::Text {
         content,
         bounds: Size::new(f32::MAX, f32::MAX),
-        size: Pixels(FONT_SIZE),
-        line_height: LINE_HEIGHT.into(),
+        size: Pixels(look.font_size),
+        line_height: look.line_height.into(),
         font,
         align_x: text::Alignment::Center,
         align_y: Vertical::Top,
@@ -380,6 +385,8 @@ fn edges(x0: f32, y0: f32, x1: f32, y1: f32) -> Rectangle {
 mod tests {
     use super::*;
 
+    const FONT: Font = Font::MONOSPACE;
+
     const CELL: Rectangle = Rectangle {
         x: 0.0,
         y: 0.0,
@@ -411,7 +418,7 @@ mod tests {
                 cell.c = 'e';
                 cell.push_zerowidth('\u{301}');
             }
-            push_glyph(&mut runs, col, &cell, fg, font(flags));
+            push_glyph(&mut runs, col, &cell, fg, font(FONT, flags));
         };
         // "ab d" with a blank at 2, red "e", bold "f", wide "中" (its spacer at 7 is blank),
         // "g", "e" with a combining acute, then "hi".

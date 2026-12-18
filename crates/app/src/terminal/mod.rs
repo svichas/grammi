@@ -11,13 +11,32 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
-use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, mouse, window};
+use iced::{Element, Event, Font, Length, Rectangle, Renderer, Size, Theme, mouse, window};
 use myterm_core::{PaneSize, Snapshot};
 
 pub use colors::resolve as color;
 pub use keys::{alternate_scroll, encode_named};
 
 use crate::{Message, Settings};
+
+/// How the terminal looks: font, theme and cursor blink phase, from config and zoom.
+pub struct Look {
+    pub font: Font,
+    /// Font size in points, zoom included.
+    pub font_size: f32,
+    /// Line height as a multiple of the font size.
+    pub line_height: f32,
+    pub theme: crate::theme::Theme,
+    /// Blink phase: `false` hides a blinking cursor.
+    pub cursor_on: bool,
+}
+
+impl Look {
+    /// What the cell size depends on.
+    fn metrics(&self) -> (Font, f32, f32) {
+        (self.font, self.font_size, self.line_height)
+    }
+}
 
 pub struct View<'a> {
     snapshot: &'a Snapshot,
@@ -28,6 +47,7 @@ pub struct View<'a> {
     /// The window has keyboard focus.
     focused: bool,
     settings: Settings,
+    look: &'a Look,
 }
 
 impl<'a> View<'a> {
@@ -37,6 +57,7 @@ impl<'a> View<'a> {
         scale: f32,
         focused: bool,
         settings: Settings,
+        look: &'a Look,
     ) -> Self {
         Self {
             snapshot,
@@ -44,13 +65,16 @@ impl<'a> View<'a> {
             scale,
             focused,
             settings,
+            look,
         }
     }
 }
 
-/// Widget state: one cell in logical pixels, measured once from the font, and input state.
+/// Widget state: one cell in logical pixels, measured from the font, and input state.
 struct State {
     cell: Size,
+    /// The font metrics `cell` was measured for.
+    measured: (Font, f32, f32),
     input: input::State,
 }
 
@@ -65,7 +89,8 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
 
     fn state(&self) -> tree::State {
         tree::State::new(State {
-            cell: render::measure_cell(),
+            cell: render::measure_cell(self.look),
+            measured: self.look.metrics(),
             input: input::State::default(),
         })
     }
@@ -86,6 +111,10 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_mut::<State>();
+        if state.measured != self.look.metrics() {
+            state.cell = render::measure_cell(self.look);
+            state.measured = self.look.metrics();
+        }
         let size = grid_size(layout.bounds().size(), state.cell, self.scale);
         if size != self.size {
             shell.publish(Message::Resize(size));
@@ -137,6 +166,7 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
             state.cell,
             self.snapshot,
             self.focused,
+            self.look,
         );
     }
 }

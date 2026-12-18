@@ -5,16 +5,16 @@ expression: out
 -- primary
 |p1
 |p2
-cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block, blinking: false })
 history: 1, offset: 0
 
 -- alternate, 4 lines on 2 rows
 |a2
 |a3
-cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block, blinking: false })
 
 -- primary again
 |p1
 |p2
-cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block })
+cursor: Some(SnapshotCursor { row: 1, col: 2, shape: Block, blinking: false })
 history: 1, offset: 0

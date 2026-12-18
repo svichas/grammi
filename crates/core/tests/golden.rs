@@ -6,7 +6,7 @@ use std::time::Duration;
 use myterm_core::alacritty_terminal::grid::Scroll;
 use myterm_core::alacritty_terminal::term::cell::Cell;
 use myterm_core::alacritty_terminal::term::color::{COUNT, Colors};
-use myterm_core::alacritty_terminal::vte::ansi::{NamedColor, Rgb};
+use myterm_core::alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Rgb};
 use myterm_core::{PaneSize, Snapshot, Terminal};
 
 fn size(cols: u16, rows: u16) -> PaneSize {
@@ -369,4 +369,42 @@ fn scroll_region_below_the_top_leaves_a_scrolled_back_view() {
     assert_eq!((snapshot.display_offset, snapshot.history_size), (1, 2));
     let rows: Vec<String> = snapshot.rows.iter().map(|cells| row_text(cells)).collect();
     assert_eq!(rows, ["l1", "l2", ""]);
+}
+
+#[test]
+fn options_set_the_default_cursor_and_cap_the_history() {
+    let mut term = terminal(10, 2);
+    let beam = CursorStyle {
+        shape: CursorShape::Beam,
+        blinking: true,
+    };
+    term.set_options(100, beam);
+    for line in 0..20 {
+        term.feed(format!("l{line}\r\n").as_bytes());
+    }
+    let mut snapshot = Snapshot::default();
+    let cursor = |term: &mut Terminal, snapshot: &mut Snapshot| {
+        term.update_snapshot(snapshot);
+        snapshot.cursor.map(|c| (c.shape, c.blinking))
+    };
+    assert_eq!(
+        cursor(&mut term, &mut snapshot),
+        Some((CursorShape::Beam, true))
+    );
+    // The program's choice wins until it resets to the default (DECSCUSR 0).
+    term.feed(b"\x1b[2 q");
+    assert_eq!(
+        cursor(&mut term, &mut snapshot),
+        Some((CursorShape::Block, false))
+    );
+    term.feed(b"\x1b[0 q");
+    assert_eq!(
+        cursor(&mut term, &mut snapshot),
+        Some((CursorShape::Beam, true))
+    );
+
+    assert_eq!(snapshot.history_size, 19);
+    term.set_options(5, CursorStyle::default());
+    term.update_snapshot(&mut snapshot);
+    assert_eq!(snapshot.history_size, 5);
 }
