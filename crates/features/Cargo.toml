@@ -8,3 +8,5 @@ publish.workspace = true
 
 [dependencies]
 myterm-core.workspace = true
+nucleo = "0.5.0"
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }

@@ -1,5 +1,5 @@
-//! OSC 7 (`file://host/path`), scanned from the same bytes the parser sees.
-//! OSC 133 is still unread; shell integration lands in M5.
+//! OSC 7 (`file://host/path`) and OSC 133 (prompt, command, exit), scanned from
+//! the same bytes the parser sees. `alacritty_terminal` ignores OSC 133.
 
 use std::path::PathBuf;
 
@@ -15,16 +15,18 @@ pub struct Scan {
 }
 
 impl Scan {
-    pub fn push(&mut self, bytes: &[u8]) -> Vec<ShellEvent> {
+    /// Events completed in `bytes`. The index is the byte just after the
+    /// terminator, so the parser can be fed up to there before the event is used.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<(usize, ShellEvent)> {
         let mut out = Vec::new();
-        for &byte in bytes {
+        for (i, &byte) in bytes.iter().enumerate() {
             if self.esc {
                 self.esc = false;
                 if self.osc {
                     if byte == b'\\'
-                        && let Some(event) = cwd(&self.body)
+                        && let Some(event) = parse(&self.body)
                     {
-                        out.push(event);
+                        out.push((i + 1, event));
                     }
                     self.osc = false;
                     self.body.clear();
@@ -44,18 +46,44 @@ impl Scan {
                 continue;
             }
             if byte == 0x07 {
-                if let Some(event) = cwd(&self.body) {
-                    out.push(event);
+                if let Some(event) = parse(&self.body) {
+                    out.push((i + 1, event));
                 }
                 self.osc = false;
                 self.body.clear();
                 continue;
             }
-            if self.body.len() < 4096 {
+            // A command line in OSC 133 C can be long; the terminator is still honored.
+            if self.body.len() < 16 * 1024 {
                 self.body.push(byte);
             }
         }
         out
+    }
+}
+
+fn parse(body: &[u8]) -> Option<ShellEvent> {
+    if body.starts_with(b"7;") {
+        return cwd(body);
+    }
+    let text = std::str::from_utf8(body).ok()?;
+    let rest = text.strip_prefix("133;")?;
+    let (kind, arg) = rest.split_once(';').unwrap_or((rest, ""));
+    match kind.chars().next()? {
+        'A' => Some(ShellEvent::PromptStart),
+        'B' => Some(ShellEvent::CommandStart),
+        'C' => {
+            let command = arg.trim();
+            Some(ShellEvent::OutputStart {
+                command: (!command.is_empty()).then(|| command.to_owned()),
+            })
+        }
+        'D' => Some(ShellEvent::CommandFinished {
+            exit_code: arg
+                .split([';', '='])
+                .find_map(|part| part.trim().parse().ok()),
+        }),
+        _ => None,
     }
 }
 
@@ -104,25 +132,48 @@ fn decode(path: &str) -> String {
 mod tests {
     use super::*;
 
+    fn events(scan: &mut Scan, bytes: &[u8]) -> Vec<ShellEvent> {
+        scan.push(bytes)
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect()
+    }
+
     #[test]
     fn osc_7_reports_the_directory_across_a_split_chunk() {
         let mut scan = Scan::default();
-        assert!(scan.push(b"\x1b]7;file://").is_empty());
-        let events = scan.push(b"localhost/Users/me/src\x07");
+        assert!(events(&mut scan, b"\x1b]7;file://").is_empty());
         assert_eq!(
-            events,
+            events(&mut scan, b"localhost/Users/me/src\x07"),
             [ShellEvent::Cwd {
                 host: None,
                 path: PathBuf::from("/Users/me/src"),
             }]
         );
-        let events = scan.push(b"\x1b]7;file://box.example/tmp/a%20b\x1b\\");
         assert_eq!(
-            events,
+            events(&mut scan, b"\x1b]7;file://box.example/tmp/a%20b\x1b\\"),
             [ShellEvent::Cwd {
                 host: Some("box.example".into()),
                 path: PathBuf::from("/tmp/a b"),
             }]
+        );
+    }
+
+    #[test]
+    fn osc_133_marks_a_command() {
+        let mut scan = Scan::default();
+        assert_eq!(
+            events(&mut scan, b"\x1b]133;A\x07\x1b]133;C;ls -la\x07"),
+            [
+                ShellEvent::PromptStart,
+                ShellEvent::OutputStart {
+                    command: Some("ls -la".into()),
+                },
+            ]
+        );
+        assert_eq!(
+            events(&mut scan, b"\x1b]133;D;1\x1b\\"),
+            [ShellEvent::CommandFinished { exit_code: Some(1) }]
         );
     }
 }

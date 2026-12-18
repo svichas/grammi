@@ -53,6 +53,7 @@ pub fn draw(
     look: &Look,
     scale: f32,
     dim: bool,
+    failed: &[usize],
 ) {
     let start = Instant::now();
     let (palette, theme) = (&snapshot.colors, &look.theme);
@@ -84,6 +85,20 @@ pub fn draw(
 
     for (row, cells) in snapshot.rows.iter().enumerate() {
         let y = snap(bounds.y + row as f32 * cell.height, scale);
+        if failed.contains(&row) {
+            // In the left padding, beside the prompt, so it does not cover the glyph.
+            let red = named(NamedColor::Red);
+            let height = cell.height * 0.55;
+            quads.push((
+                Rectangle {
+                    x: bounds.x,
+                    y: y + (cell.height - height) / 2.0,
+                    width: 4.0,
+                    height,
+                },
+                red,
+            ));
+        }
         let at = |col: usize, cols: usize| edges(x(col), y, x(col + cols), y + cell.height);
         let block = match &cursor {
             Some((r, cols, CursorShape::Block)) if *r == row => cols.clone(),

@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, mem, ptr};
 
@@ -56,7 +56,25 @@ pub(crate) fn spawn(config: &PaneConfig) -> io::Result<(File, Child)> {
     for (key, value) in &config.env {
         cmd.env(key, value);
     }
-    // shortcut: ZDOTDIR shims not injected yet, lands in M5
+    if config.shell_integration && is_zsh(&config.program) {
+        match crate::shims::install() {
+            Ok(dir) => {
+                // The caller's ZDOTDIR (or one passed in `env`) is where the user's files are.
+                let user = config
+                    .env
+                    .iter()
+                    .find(|(key, _)| key == "ZDOTDIR")
+                    .map(|(_, value)| value.clone())
+                    .or_else(|| env::var("ZDOTDIR").ok());
+                if let Some(user) = user {
+                    cmd.env("MYTERM_USER_ZDOTDIR", user);
+                }
+                cmd.env("MYTERM_HOOKS", dir.join("hooks.zsh"));
+                cmd.env("ZDOTDIR", dir);
+            }
+            Err(err) => tracing::warn!("shell integration off: {err}"),
+        }
+    }
     let home = env::var_os("HOME").map(PathBuf::from);
     if let Some(dir) = config.cwd.clone().filter(|dir| dir.is_dir()).or(home) {
         cmd.current_dir(dir);
@@ -87,6 +105,10 @@ pub(crate) fn resize(master: &File, size: PaneSize) {
     let size = winsize(size);
     // SAFETY: TIOCSWINSZ only reads the winsize behind the pointer.
     unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+}
+
+fn is_zsh(program: &Path) -> bool {
+    program.file_name().and_then(|name| name.to_str()) == Some("zsh")
 }
 
 fn winsize(size: PaneSize) -> libc::winsize {

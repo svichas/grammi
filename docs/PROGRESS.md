@@ -80,10 +80,23 @@ Waiting on the human. Smoke tests, at most 10:
 10. `printf '\e]7;file://localhost/tmp\a'`. A new tab started after that opens in `/tmp`.
 
 ## M5 Shell integration and palette
-- [ ] ZDOTDIR shims, OSC 133/7 hooks (oh-my-zsh, Powerlevel10k, starship)
-- [ ] Command index (SQLite) + zsh history import
-- [ ] Cmd+K palette: history, snippets, actions (inserts, never runs)
-- [ ] Prompt jumping, copy last output, failed-command markers
+- [x] ZDOTDIR shims, OSC 133/7 hooks (oh-my-zsh, Powerlevel10k, starship)
+- [x] Command index (SQLite) + zsh history import
+- [x] Cmd+K palette: history, snippets, actions (inserts, never runs)
+- [x] Prompt jumping, copy last output, failed-command markers
+
+The hooks are prepended so they see the real exit code, and they wrap `zle-line-init` instead of replacing it (D18). A PTY test starts zsh with an empty home and checks OSC 133 A and OSC 7. oh-my-zsh, Powerlevel10k and starship are not installed here, so that coexistence is by construction (hooks are added, not overwritten) and still needs a machine that has them. The index opens after the first frame. Snippets are a `snippets` file next to `config.toml`.
+
+Smoke tests, at most 10:
+
+1. `pwd`, then Cmd+T. The new tab starts in that directory.
+2. Run `true`, then `false`. A thin red mark sits on the `false` line.
+3. Cmd+Up jumps to the previous prompt. Cmd+Down comes back.
+4. Cmd+Shift+C copies the output of the last command, not the command itself.
+5. Cmd+K. Type part of an old command. Enter inserts it and does not run it.
+6. In the palette, choose "New tab". A tab opens; the command is not typed.
+7. Put `echo snippets` in `~/.config/myterm/snippets` and open Cmd+K again. It is listed as a snippet.
+8. A prompt that uses oh-my-zsh, Powerlevel10k or starship still draws, and the mark from step 2 still appears.
 
 ## M6 SSH
 - [ ] Hosts from `~/.ssh/config` (named, no wildcards, follows Include)

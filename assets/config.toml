@@ -29,4 +29,5 @@ confirm_multiline_paste = true  # ask before pasting more than one line
 [shell]
 # Used when a shell starts; the running one keeps going.
 program = "/bin/zsh"        # started as a login shell
-integration = true          # zsh hooks for prompt marks and the current folder
+integration = true          # zsh hooks for prompt marks, the folder, and Cmd+K history
+# Snippets for Cmd+K are one command per line in a file named `snippets` beside this one.

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
-use myterm_core::{Pane, PaneConfig, PaneEvent, PaneSize, Snapshot};
+use myterm_core::{Pane, PaneConfig, PaneEvent, PaneSize, ShellEvent, Snapshot};
 
 fn spawn(program: &str, args: &[&str]) -> (Pane, Receiver<PaneEvent>) {
     let (tx, rx) = crossbeam_channel::unbounded();
@@ -83,6 +83,38 @@ fn wakeups_wait_for_the_ui_to_copy() {
         }
     }
     assert_eq!(wakeups, 1);
+}
+
+#[test]
+fn zsh_integration_reports_the_prompt_and_the_folder() {
+    let dir = std::env::temp_dir().join(format!("myterm-zsh-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // /var is a symlink to /private/var; zsh reports the real path.
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let config = PaneConfig {
+        cwd: Some(dir.clone()),
+        env: vec![("HOME".into(), dir.to_string_lossy().into_owned())],
+        shell_integration: true,
+        ..PaneConfig::default()
+    };
+    let _pane = Pane::spawn(config, Arc::new(move |event| drop(tx.send(event)))).unwrap();
+    let deadline = deadline();
+    let mut saw_prompt = false;
+    let mut saw_dir = false;
+    loop {
+        if saw_prompt && saw_dir {
+            break;
+        }
+        match rx.recv_deadline(deadline) {
+            Ok(PaneEvent::Shell(ShellEvent::PromptStart)) => saw_prompt = true,
+            Ok(PaneEvent::Shell(ShellEvent::Cwd { path, .. })) if path == dir => saw_dir = true,
+            Ok(PaneEvent::Exited(code)) => panic!("zsh exited {code:?} before the prompt"),
+            Ok(_) => {}
+            Err(err) => panic!("{err}; prompt={saw_prompt} dir={saw_dir}"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

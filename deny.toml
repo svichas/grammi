@@ -15,6 +15,12 @@ allow = [
     "CC0-1.0",
 ]
 confidence-threshold = 0.9
+# The brief requires `nucleo`. It is MPL-2.0 (file-level copyleft), which is not in the
+# permissive list. Allowed only for these two crates. See DECISIONS D18.
+exceptions = [
+    { name = "nucleo", allow = ["MPL-2.0"] },
+    { name = "nucleo-matcher", allow = ["MPL-2.0"] },
+]
 # BSD-3-Clause and ISC are allowed by the brief even before a dependency uses them.
 unused-allowed-license = "allow"
 
@@ -31,4 +37,10 @@ unknown-registry = "deny"
 unknown-git = "deny"
 
 [advisories]
-ignore = []
+ignore = [
+    # SQLite < 3.54.0, bundled by rusqlite 0.40 (the last release that builds on Rust 1.88).
+    # Fixed in rusqlite 0.41, which needs Rust 1.89. We only open our own database under
+    # the config directory, never a WAL a stranger could have written. Drop this when the
+    # workspace rust-version can move to 1.89. See DECISIONS D18.
+    "RUSTSEC-2026-0459",
+]

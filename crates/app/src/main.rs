@@ -9,6 +9,8 @@
 mod bench;
 mod config;
 mod layout;
+mod palette;
+mod prompts;
 mod script;
 mod terminal;
 mod theme;
@@ -27,14 +29,15 @@ use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::key::Named;
 use iced::theme::Mode;
 use iced::widget::pane_grid::{self, Axis, Direction};
-use iced::widget::{Id, button, column, container, mouse_area, row, text, text_input};
+use iced::widget::{Id, Stack, button, column, container, mouse_area, row, text, text_input};
 use iced::{Element, Fill, Padding, Size, Subscription, Task, keyboard, window};
-use myterm_core::alacritty_terminal::grid::Scroll;
+use myterm_core::alacritty_terminal::grid::{Dimensions, Scroll};
 use myterm_core::alacritty_terminal::term::TermMode;
 use myterm_core::alacritty_terminal::vte::ansi::{
     Color as AnsiColor, CursorShape, CursorStyle, NamedColor,
 };
 use myterm_core::{EventSink, Pane, PaneConfig, PaneEvent, PaneSize, ShellEvent, Snapshot};
+use myterm_features::{CommandIndex, Finder, Item, ItemKind};
 use tracing_subscriber::EnvFilter;
 
 use config::Config;
@@ -153,6 +156,12 @@ pub enum Action {
     /// Zoom the focused pane, or restore it.
     ZoomPane,
     Rename,
+    /// Open or close the command palette.
+    Palette,
+    PromptPrev,
+    PromptNext,
+    /// Copy the last command's output.
+    CopyOutput,
 }
 
 impl Action {
@@ -171,6 +180,10 @@ impl Action {
             "split_down" => Action::SplitDown,
             "zoom_pane" => Action::ZoomPane,
             "rename" => Action::Rename,
+            "palette" => Action::Palette,
+            "prompt_prev" => Action::PromptPrev,
+            "prompt_next" => Action::PromptNext,
+            "copy_output" => Action::CopyOutput,
             _ => return None,
         })
     }
@@ -206,6 +219,15 @@ struct App {
     find: Option<Find>,
     /// A multi-line paste waiting for confirmation.
     pending_paste: Option<String>,
+    /// Opened after the first frame, so startup does not wait on SQLite.
+    index: Option<CommandIndex>,
+    /// Shell events that arrived before the index was opened.
+    index_pending: Vec<(u64, ShellEvent)>,
+    imported: bool,
+    palette: Option<palette::Palette>,
+    finder: Option<Finder>,
+    /// Prompt last jumped to, so the next jump continues from there.
+    prompt_at: Option<usize>,
 }
 
 /// The find bar.
@@ -226,6 +248,8 @@ struct Slot {
     cwd: Option<PathBuf>,
     /// OSC 7 host, when it is not this machine.
     host: Option<String>,
+    /// Viewport rows of commands that exited non-zero.
+    failed: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -272,6 +296,17 @@ enum Message {
     /// Next (`true`) or previous match.
     FindStep(bool),
     FindRegex,
+    PaletteQuery(String),
+    /// Move the palette selection by this many rows.
+    PaletteMove(i32),
+    PaletteGo,
+    /// Choose the row at this index in the visible list.
+    PalettePick(usize),
+    PaletteClose,
+    /// The fuzzy matcher has new results.
+    FinderReady,
+    /// Open the command index now that the first frame has been drawn.
+    IndexReady,
     SystemTheme(Mode),
     /// `--script` typed everything and the output settled.
     ScriptDone,
@@ -307,6 +342,12 @@ impl App {
             has_output: false,
             find: None,
             pending_paste: None,
+            index: None,
+            index_pending: Vec::new(),
+            imported: false,
+            palette: None,
+            finder: None,
+            prompt_at: None,
         };
         match loaded {
             Ok(config) => app.apply(config),
@@ -348,7 +389,7 @@ impl App {
         for slot in self.slots.values_mut() {
             slot.pane
                 .with_terminal(|terminal| terminal.set_options(lines, cursor));
-            slot.pane.update_snapshot(&mut slot.snapshot);
+            sync(slot);
         }
     }
 
@@ -380,7 +421,7 @@ impl App {
                 let Some(slot) = self.slots.get_mut(&id) else {
                     return Task::none();
                 };
-                slot.pane.update_snapshot(&mut slot.snapshot);
+                sync(slot);
                 let cursor = slot.snapshot.cursor.map(|cursor| cursor.col);
                 let output = slot
                     .snapshot
@@ -388,12 +429,17 @@ impl App {
                     .iter()
                     .flatten()
                     .any(|cell| cell.c != ' ');
+                self.prompt_at = None;
                 if let Some(latency) = &mut self.latency {
                     latency.output(cursor);
                 }
                 if !self.has_output {
-                    // shortcut: first output, not first prompt; switch to OSC 133 in M5
                     self.has_output = output;
+                }
+                // SQLite waits until the prompt is on screen, so it is not part of startup.
+                if self.has_output && !self.imported && !self.args.unattended() {
+                    self.imported = true;
+                    return Task::done(Message::IndexReady);
                 }
             }
             Message::Pane(id, PaneEvent::Title(title)) => {
@@ -401,8 +447,15 @@ impl App {
                     slot.title = title.unwrap_or_else(|| "myterm".into());
                 }
             }
-            Message::Pane(id, PaneEvent::Shell(ShellEvent::Cwd { host, path })) => {
-                if let Some(slot) = self.slots.get_mut(&id) {
+            Message::Pane(id, PaneEvent::Shell(event)) => {
+                if let Some(index) = &self.index {
+                    index.ingest(id, &event);
+                } else if !self.args.unattended() {
+                    self.index_pending.push((id, event.clone()));
+                }
+                if let ShellEvent::Cwd { host, path } = event
+                    && let Some(slot) = self.slots.get_mut(&id)
+                {
                     let local = local_host();
                     slot.host = host.filter(|host| local.as_ref() != Some(host));
                     slot.cwd = Some(path);
@@ -448,6 +501,38 @@ impl App {
                 self.search(true, true);
             }
             Message::FindStep(forward) => self.search(forward, false),
+            Message::PaletteQuery(query) => {
+                if let Some(palette) = &mut self.palette {
+                    palette.query = query;
+                    palette.selected = 0;
+                }
+                self.filter_palette();
+            }
+            Message::PaletteMove(delta) => {
+                if let Some(palette) = &mut self.palette {
+                    palette.selected =
+                        palette::move_by(palette.selected, palette.shown.len(), delta);
+                }
+            }
+            Message::PalettePick(index) => {
+                if let Some(palette) = &mut self.palette {
+                    palette.selected = index;
+                }
+                return self.confirm_palette();
+            }
+            Message::PaletteGo => return self.confirm_palette(),
+            Message::PaletteClose => self.palette = None,
+            Message::FinderReady => {
+                // set_items notifies once per row; an empty query does not use those results.
+                if self
+                    .palette
+                    .as_ref()
+                    .is_some_and(|palette| !palette.query.is_empty())
+                {
+                    self.filter_palette();
+                }
+            }
+            Message::IndexReady => self.open_index(),
             Message::FindRegex => {
                 if let Some(find) = &mut self.find {
                     find.regex = !find.regex;
@@ -482,7 +567,7 @@ impl App {
                 if let Some(slot) = self.slots.get_mut(&id) {
                     slot.size = size;
                     slot.pane.resize(size);
-                    slot.pane.update_snapshot(&mut slot.snapshot);
+                    sync(slot);
                 }
             }
             Message::Scale(scale) => self.scale = scale,
@@ -614,6 +699,10 @@ impl App {
                     return iced::widget::operation::focus(Id::new("find"));
                 }
             }
+            Action::Palette => return self.toggle_palette(),
+            Action::PromptPrev => self.jump(true),
+            Action::PromptNext => self.jump(false),
+            Action::CopyOutput => return self.copy_output(),
         }
         Task::none()
     }
@@ -636,7 +725,7 @@ impl App {
             }
         };
         let slot = self.slot_mut().expect("focused shell");
-        slot.pane.update_snapshot(&mut slot.snapshot);
+        sync(slot);
         match copy.filter(|text| !text.is_empty()) {
             Some(text) => clipboard::write(text),
             None => Task::none(),
@@ -698,7 +787,7 @@ impl App {
         }) {
             Ok(true) => {
                 let slot = self.slot_mut().expect("focused shell");
-                slot.pane.update_snapshot(&mut slot.snapshot);
+                sync(slot);
             }
             Err(()) => {
                 if let Some(find) = &mut self.find {
@@ -727,7 +816,162 @@ impl App {
         if let Some(slot) = self.slot_mut() {
             slot.pane
                 .with_terminal(|terminal| terminal.term_mut().scroll_display(scroll));
-            slot.pane.update_snapshot(&mut slot.snapshot);
+            sync(slot);
+        }
+    }
+
+    fn toggle_palette(&mut self) -> Task<Message> {
+        if self.palette.take().is_some() {
+            return Task::none();
+        }
+        let mut items = Vec::new();
+        if let Some(index) = &self.index {
+            for record in index.recent(1000) {
+                items.push(Item {
+                    kind: ItemKind::History {
+                        cwd: record.cwd,
+                        failed: record.exit_code.is_some_and(|code| code != 0),
+                    },
+                    text: record.command,
+                });
+            }
+        }
+        for text in myterm_features::load_snippets(&self.config_path.with_file_name("snippets")) {
+            items.push(Item {
+                kind: ItemKind::Snippet,
+                text,
+            });
+        }
+        for (name, _) in palette::actions() {
+            items.push(Item {
+                kind: ItemKind::Action,
+                text: (*name).to_owned(),
+            });
+        }
+        let shown = (0..items.len().min(50)).collect();
+        self.finder.get_or_insert_with(|| {
+            Finder::new(Arc::new(|| {
+                if let Some(tx) = INBOX_TX.lock().unwrap().clone() {
+                    let _ = tx.unbounded_send(Message::FinderReady);
+                }
+            }))
+        });
+        if let Some(finder) = &mut self.finder {
+            finder.set_items(items.clone());
+        }
+        self.palette = Some(palette::Palette {
+            query: String::new(),
+            selected: 0,
+            items,
+            shown,
+        });
+        iced::widget::operation::focus(Id::new("palette"))
+    }
+
+    fn filter_palette(&mut self) {
+        let Some(query) = self.palette.as_ref().map(|palette| palette.query.clone()) else {
+            return;
+        };
+        let shown = if query.is_empty() {
+            let len = self
+                .palette
+                .as_ref()
+                .map(|palette| palette.items.len())
+                .unwrap_or(0);
+            (0..len.min(50)).collect()
+        } else if let Some(finder) = &mut self.finder {
+            finder.set_pattern(&query);
+            finder.matches(50).into_iter().map(|row| row.item).collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(palette) = &mut self.palette {
+            palette.selected = palette.selected.min(shown.len().saturating_sub(1));
+            palette.shown = shown;
+        }
+    }
+
+    fn confirm_palette(&mut self) -> Task<Message> {
+        let pick = self
+            .palette
+            .as_ref()
+            .and_then(|palette| palette::choose(&palette.items, &palette.shown, palette.selected));
+        self.palette = None;
+        match pick {
+            Some(palette::Pick::Insert(text)) => {
+                self.write(text.into_bytes());
+                Task::none()
+            }
+            Some(palette::Pick::Run(action)) => self.run(action),
+            None => Task::none(),
+        }
+    }
+
+    fn open_index(&mut self) {
+        if self.index.is_some() {
+            return;
+        }
+        let path = self.config_path.with_file_name("commands.sqlite");
+        let Ok(index) = CommandIndex::open(&path).inspect_err(|err| {
+            tracing::warn!("command index off: {err}");
+            self.index_pending.clear();
+        }) else {
+            return;
+        };
+        for (id, event) in self.index_pending.drain(..) {
+            index.ingest(id, &event);
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            index.import_zsh_history(PathBuf::from(home).join(".zsh_history"));
+        }
+        self.index = Some(index);
+    }
+
+    fn jump(&mut self, previous: bool) {
+        let anchor = self.prompt_at;
+        let Some(slot) = self.slot_mut() else {
+            return;
+        };
+        let (lines, cursor, offset, history) = slot.pane.with_terminal(|terminal| {
+            let prompts = terminal.prompts();
+            let lines: Vec<i32> = prompts.into_iter().map(|(line, _)| line).collect();
+            let term = terminal.term();
+            (
+                lines,
+                term.grid().cursor.point.line.0,
+                term.grid().display_offset(),
+                term.grid().history_size(),
+            )
+        });
+        let Some(index) = prompts::step(&lines, anchor, cursor, previous) else {
+            return;
+        };
+        let line = lines[index];
+        slot.pane.with_terminal(|terminal| {
+            terminal
+                .term_mut()
+                .scroll_display(prompts::scroll_delta(offset, history, line));
+        });
+        sync(slot);
+        self.prompt_at = Some(index);
+    }
+
+    fn copy_output(&mut self) -> Task<Message> {
+        let Some(slot) = self.slot_mut() else {
+            return Task::none();
+        };
+        let text = slot.pane.with_terminal(|terminal| {
+            let prompts = terminal.prompts();
+            let found = prompts::last_output(terminal.term(), &prompts);
+            if let Some((_, start, end)) = &found {
+                prompts::select_lines(terminal.term_mut(), *start, *end);
+            }
+            found.map(|(text, _, _)| text)
+        });
+        sync(slot);
+        match text.filter(|text| !text.is_empty()) {
+            Some(text) => clipboard::write(text),
+            None => Task::none(),
         }
     }
 
@@ -818,6 +1062,7 @@ impl App {
                 title: "myterm".into(),
                 cwd,
                 host: None,
+                failed: Vec::new(),
             },
         );
         self.share_palette();
@@ -929,7 +1174,16 @@ impl App {
         if let Some(error) = &self.error {
             parts.push(notice(error, padding, &self.look));
         }
-        column(parts).into()
+        let body = column(parts);
+        match &self.palette {
+            Some(palette) => {
+                Stack::with_children([body.into(), palette::view(palette, &self.look)])
+                    .width(Fill)
+                    .height(Fill)
+                    .into()
+            }
+            None => body.into(),
+        }
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -942,6 +1196,9 @@ impl App {
             }),
             iced::system::theme_changes().map(Message::SystemTheme),
         ];
+        if self.palette.is_some() {
+            subscriptions.push(keyboard::listen().filter_map(palette_key));
+        }
         let blinking = self.focused
             && self
                 .slot()
@@ -979,6 +1236,8 @@ impl App {
                 slot.size,
                 self.scale,
                 self.focused && active,
+                self.palette.is_none(),
+                &slot.failed,
                 self.settings,
                 &self.look,
             ))
@@ -1079,6 +1338,15 @@ impl App {
             text_color: named(NamedColor::Foreground),
         }
     }
+}
+
+/// Copy the snapshot, then which visible rows failed.
+fn sync(slot: &mut Slot) {
+    slot.pane.update_snapshot(&mut slot.snapshot);
+    let offset = slot.snapshot.display_offset as i32;
+    let rows = slot.snapshot.rows.len() as i32;
+    let prompts = slot.pane.with_terminal(|terminal| terminal.prompts());
+    slot.failed = prompts::failed_rows(&prompts, offset, rows);
 }
 
 fn settings(config: &Config) -> Settings {
@@ -1202,6 +1470,22 @@ fn cursor_style(cursor: &config::Cursor) -> CursorStyle {
     }
 }
 
+/// Keys the palette handles itself. Command shortcuts stay with [`shortcut`].
+fn palette_key(event: keyboard::Event) -> Option<Message> {
+    let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+        return None;
+    };
+    if modifiers.command() || modifiers.control() || modifiers.alt() {
+        return None;
+    }
+    match key.as_ref() {
+        keyboard::Key::Named(Named::Escape) => Some(Message::PaletteClose),
+        keyboard::Key::Named(Named::ArrowUp) => Some(Message::PaletteMove(-1)),
+        keyboard::Key::Named(Named::ArrowDown) => Some(Message::PaletteMove(1)),
+        _ => None,
+    }
+}
+
 /// The action for a key press the terminal left alone: the Cmd shortcuts.
 // shortcut: fixed bindings; make them configurable with the palette's actions in M5.
 fn shortcut(event: keyboard::Event) -> Option<Message> {
@@ -1224,6 +1508,16 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
     if modifiers.shift() && matches!(key.as_ref(), keyboard::Key::Named(Named::Enter)) {
         return Some(Message::Action(Action::ZoomPane));
     }
+    if !modifiers.alt() && !modifiers.shift() {
+        let jump = match key.as_ref() {
+            keyboard::Key::Named(Named::ArrowUp) => Some(Action::PromptPrev),
+            keyboard::Key::Named(Named::ArrowDown) => Some(Action::PromptNext),
+            _ => None,
+        };
+        if let Some(action) = jump {
+            return Some(Message::Action(action));
+        }
+    }
     let keyboard::Key::Character(c) = key.as_ref() else {
         return None;
     };
@@ -1236,7 +1530,9 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
         "]" if modifiers.shift() => Action::TabNext,
         "r" if modifiers.shift() => Action::Rename,
         "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => Action::Tab(c.as_bytes()[0] - b'0'),
+        "c" if modifiers.shift() => Action::CopyOutput,
         "c" if !modifiers.shift() => Action::Copy,
+        "k" if !modifiers.shift() => Action::Palette,
         "v" if !modifiers.shift() => Action::Paste,
         "f" if !modifiers.shift() && !modifiers.alt() => Action::Find,
         "=" | "+" => Action::ZoomIn,

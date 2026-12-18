@@ -109,6 +109,10 @@ pub struct View<'a> {
     scale: f32,
     /// The window has keyboard focus.
     focused: bool,
+    /// Keys reach the shell. Off while the command palette is open.
+    keyboard: bool,
+    /// Viewport rows whose command exited non-zero.
+    failed: &'a [usize],
     settings: Settings,
     look: &'a Look,
 }
@@ -123,6 +127,8 @@ impl<'a> View<'a> {
         size: PaneSize,
         scale: f32,
         focused: bool,
+        keyboard: bool,
+        failed: &'a [usize],
         settings: Settings,
         look: &'a Look,
     ) -> Self {
@@ -134,6 +140,8 @@ impl<'a> View<'a> {
             size,
             scale,
             focused,
+            keyboard,
+            failed,
             settings,
             look,
         }
@@ -203,6 +211,10 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
         if !self.active {
             return;
         }
+        // The palette owns the keyboard; the shell still gets the mouse.
+        if !self.keyboard && matches!(event, Event::Keyboard(_)) {
+            return;
+        }
         let cell = state.cell;
         input::update(
             &mut state.input,
@@ -248,6 +260,7 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
             self.look,
             self.scale,
             self.dim,
+            self.failed,
         );
     }
 }

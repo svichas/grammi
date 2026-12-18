@@ -1,13 +1,20 @@
 //! `myterm-features`: command index, history import, fuzzy search, snippets and
 //! SSH hosts. Heavy work (SQLite writes, history import, matching) runs on
-//! background threads; nothing here blocks the UI thread.
+//! background threads; nothing here blocks the UI thread except
+//! [`CommandIndex::recent`], which waits for the index thread to answer.
 //!
 //! This file is the cross-crate contract. Changing a public item here needs a
-//! `docs/DECISIONS.md` entry. Implemented in M5 (index, palette) and M6 (SSH).
+//! `docs/DECISIONS.md` entry. SSH hosts land in M6.
 
 use std::path::{Path, PathBuf};
 
-use myterm_core::ShellEvent;
+mod finder;
+mod history;
+mod index;
+
+pub use finder::Finder;
+pub use history::parse_zsh_history;
+pub use index::CommandIndex;
 
 /// Identifier the UI assigns to a pane.
 pub type PaneId = u64;
@@ -26,42 +33,21 @@ pub struct CommandRecord {
     pub host: Option<String>,
 }
 
-/// SQLite-backed command index (`rusqlite`, bundled).
-pub struct CommandIndex {
-    _private: (),
-}
-
-impl CommandIndex {
-    /// Open or create the index at `path`; `":memory:"` for tests.
-    pub fn open(_path: &Path) -> std::io::Result<Self> {
-        todo!()
-    }
-
-    /// Record a shell-integration event from `pane`. Never blocks.
-    pub fn ingest(&self, _pane: PaneId, _event: &ShellEvent) {
-        todo!()
-    }
-
-    /// Seed the index from a zsh history file on a background thread.
-    /// Call after the first frame.
-    pub fn import_zsh_history(&self, _path: PathBuf) {
-        todo!()
-    }
-
-    /// Most recent distinct commands, newest first.
-    pub fn recent(&self, _limit: usize) -> Vec<CommandRecord> {
-        todo!()
-    }
-}
-
-/// Parse a zsh history file: EXTENDED_HISTORY lines (`: 1712345678:0;cmd`),
-/// plain lines, multi-line entries (backslash-newline) and metafied bytes.
-pub fn parse_zsh_history(_bytes: &[u8]) -> Vec<CommandRecord> {
-    todo!()
+/// One command per line. Blank lines and `#` comments are skipped.
+/// A missing file is an empty list.
+pub fn load_snippets(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Named `Host` entries from an ssh config, skipping wildcard patterns and
-/// following `Include`. Read only.
+/// following `Include`. Read only. Implemented in M6.
 pub fn ssh_hosts(_config: &Path) -> Vec<String> {
     todo!()
 }
@@ -91,28 +77,18 @@ pub struct Match {
     pub indices: Vec<u32>,
 }
 
-/// Fuzzy matcher (`nucleo`) over palette items, matching on background threads.
-pub struct Finder {
-    _private: (),
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Finder {
-    /// `notify` is called from a worker thread when new results are ready.
-    pub fn new(_notify: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
-        todo!()
-    }
-
-    pub fn set_items(&mut self, _items: Vec<Item>) {
-        todo!()
-    }
-
-    /// Start matching `pattern`. Results arrive through `notify`.
-    pub fn set_pattern(&mut self, _pattern: &str) {
-        todo!()
-    }
-
-    /// Best matches so far, best first.
-    pub fn matches(&mut self, _limit: usize) -> Vec<Match> {
-        todo!()
+    #[test]
+    fn snippets_skip_blanks_and_comments() {
+        let dir = std::env::temp_dir().join(format!("myterm-snip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("snippets");
+        std::fs::write(&path, "# note\n\ngit status\n").unwrap();
+        assert_eq!(load_snippets(&path), ["git status"]);
+        assert!(load_snippets(Path::new("/no/such/snippets")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

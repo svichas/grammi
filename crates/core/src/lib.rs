@@ -23,10 +23,10 @@ use std::time::Instant;
 pub use alacritty_terminal;
 use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::Line;
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{ClipboardType, Config, TermDamage, TermMode, point_to_viewport};
@@ -35,6 +35,12 @@ use crossbeam_channel::{Receiver, Sender};
 
 mod osc;
 mod pty;
+mod shims;
+
+/// Hyperlink on column 0 of a prompt line. Not a URL, so Cmd+click ignores it.
+pub const PROMPT_URI: &str = "myterm://prompt";
+/// Same cell, after the command exits non-zero.
+pub const FAILED_URI: &str = "myterm://fail";
 
 /// The `alacritty_terminal` state behind a [`Terminal`]. Use it for selection,
 /// scrolling the viewport and search; never hold it longer than needed.
@@ -202,7 +208,7 @@ pub struct Terminal {
     size: PaneSize,
     palette: Colors,
     scrollback_lines: usize,
-    /// OSC 7 scanner. OSC 133 is still ignored (M5).
+    /// OSC 7 and OSC 133 scanner.
     shell: osc::Scan,
     shell_events: Vec<PaneEvent>,
 }
@@ -244,11 +250,16 @@ impl Terminal {
         if sync_end.is_some_and(|end| end <= Instant::now()) {
             self.parser.stop_sync(&mut self.term);
         }
-        // shortcut: OSC 133 is not scanned yet; shell integration lands in M5.
-        for event in self.shell.push(bytes) {
-            self.shell_events.push(PaneEvent::Shell(event));
+        // Feed up to each OSC so the cursor is still on that line when we mark it.
+        let mut start = 0;
+        for (end, event) in self.shell.push(bytes) {
+            self.parser.advance(&mut self.term, &bytes[start..end]);
+            self.note(event);
+            start = end;
         }
-        self.parser.advance(&mut self.term, bytes);
+        if start < bytes.len() {
+            self.parser.advance(&mut self.term, &bytes[start..]);
+        }
         if offset != 0 {
             self.keep_scrolled_view(offset, history);
         }
@@ -271,6 +282,67 @@ impl Terminal {
         if delta != 0 {
             self.term.scroll_display(Scroll::Delta(delta));
         }
+    }
+
+    fn note(&mut self, event: ShellEvent) {
+        match &event {
+            // B and C land after the prompt is drawn, so column 0 is the prompt.
+            ShellEvent::CommandStart | ShellEvent::OutputStart { .. } => self.mark_prompt(),
+            ShellEvent::CommandFinished {
+                exit_code: Some(code),
+            } if *code != 0 => {
+                self.fail_last_prompt();
+            }
+            _ => {}
+        }
+        self.shell_events.push(PaneEvent::Shell(event));
+    }
+
+    /// Remember this line as a prompt. A cell that already has a link (a prompt
+    /// mark, a failure, or a real URL) is left as it is.
+    fn mark_prompt(&mut self) {
+        let line = self.term.grid().cursor.point.line;
+        let cell = &mut self.term.grid_mut()[line][Column(0)];
+        if cell.hyperlink().is_some() {
+            return;
+        }
+        cell.set_hyperlink(Some(Hyperlink::new(Some("myterm"), PROMPT_URI.to_owned())));
+    }
+
+    fn fail_last_prompt(&mut self) {
+        let found = {
+            let grid = self.term.grid();
+            let cursor = grid.cursor.point.line.0;
+            let start = -(grid.history_size() as i32);
+            (start..=cursor).rev().find(|&line| {
+                grid[Line(line)][Column(0)]
+                    .hyperlink()
+                    .is_some_and(|link| link.uri() == PROMPT_URI || link.uri() == FAILED_URI)
+            })
+        };
+        let Some(line) = found else {
+            return;
+        };
+        self.term.grid_mut()[Line(line)][Column(0)]
+            .set_hyperlink(Some(Hyperlink::new(Some("myterm"), FAILED_URI.to_owned())));
+    }
+
+    /// Prompt lines in grid coordinates, top to bottom. `failed` is a non-zero exit.
+    pub fn prompts(&self) -> Vec<(i32, bool)> {
+        let grid = self.term.grid();
+        let start = -(grid.history_size() as i32);
+        let end = grid.screen_lines() as i32;
+        (start..end)
+            .filter_map(|line| {
+                let cell = &grid[Line(line)][Column(0)];
+                let failed = cell.hyperlink().and_then(|link| match link.uri() {
+                    PROMPT_URI => Some(false),
+                    FAILED_URI => Some(true),
+                    _ => None,
+                })?;
+                Some((line, failed))
+            })
+            .collect()
     }
 
     /// Take the events produced since the last call, in order. Never yields
@@ -554,5 +626,21 @@ impl Drop for Pane {
             unsafe { libc::kill(self.pid as libc::pid_t, libc::SIGHUP) };
         }
         // `input` closes the writer channel once the reader ends too; the threads are never joined.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_command_marks_its_prompt_line() {
+        let mut terminal = Terminal::new(PaneConfig::default().size, 100);
+        terminal.feed(b"\x1b]133;B\x07");
+        terminal.feed(b"\r\n");
+        terminal.feed(b"\x1b]133;D;1\x07");
+        assert_eq!(terminal.prompts(), vec![(0, true)]);
+        terminal.feed(b"\x1b]133;B\x07");
+        assert_eq!(terminal.prompts(), vec![(0, true), (1, false)]);
     }
 }
