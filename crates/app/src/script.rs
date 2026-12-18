@@ -1,8 +1,14 @@
 //! `--script <file>`: typed input for unattended `--screenshot` runs.
 //!
-//! One step per line. `sleep <ms>` waits; any other line is typed as-is, with no
-//! newline added, after expanding `\n`, `\r`, `\e` (Esc), `\t` and `\\`.
-//! So `ls -la\n` runs a command and `printf '\\e[1mbold\\n'\n` types shell escapes.
+//! One step per line:
+//! - `sleep <ms>` waits.
+//! - `scroll <lines>` scrolls as the wheel does outside mouse reporting: down by `lines`,
+//!   or up into history when negative. On the alternate screen (less, man) it sends arrow keys.
+//! - `key <name>` presses one key: `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`,
+//!   `PageDown`, `Insert`, `Delete`, `Enter`, `Tab`, `Escape`, `Backspace` or `F1` to `F12`.
+//! - Any other line is typed as-is, with no newline added, after expanding `\n`, `\r`,
+//!   `\e` (Esc), `\t` and `\\`. So `ls -la\n` runs a command and `printf '\\e[1mbold\\n'\n`
+//!   types shell escapes.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,6 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use iced::futures::channel::mpsc::UnboundedSender;
+use iced::keyboard::key::Named;
 
 use crate::Message;
 
@@ -20,18 +27,43 @@ const IDLE: Duration = Duration::from_millis(300);
 pub enum Step {
     Type(Vec<u8>),
     Sleep(Duration),
+    /// Lines down; negative is up, into history.
+    Scroll(i32),
+    Key(Named),
 }
 
+/// Parses a script. A line that isn't a valid directive is typed.
 pub fn parse(src: &str) -> Vec<Step> {
     src.lines()
         .filter(|line| !line.is_empty())
-        .map(
-            |line| match line.strip_prefix("sleep ").map(|ms| ms.trim().parse()) {
-                Some(Ok(ms)) => Step::Sleep(Duration::from_millis(ms)),
-                _ => Step::Type(unescape(line)),
-            },
-        )
+        .map(|line| {
+            let (directive, arg) = line.split_once(' ').unwrap_or((line, ""));
+            let arg = arg.trim();
+            match directive {
+                "sleep" => arg
+                    .parse()
+                    .ok()
+                    .map(|ms| Step::Sleep(Duration::from_millis(ms))),
+                "scroll" => arg.parse().ok().map(Step::Scroll),
+                "key" => key(arg).map(Step::Key),
+                _ => None,
+            }
+            .unwrap_or_else(|| Step::Type(unescape(line)))
+        })
         .collect()
+}
+
+/// The key `key <name>` names: iced's name for it, without `Arrow` (`Up` for `ArrowUp`).
+fn key(name: &str) -> Option<Named> {
+    #[rustfmt::skip]
+    let keys = [
+        Named::ArrowUp, Named::ArrowDown, Named::ArrowLeft, Named::ArrowRight, Named::Home,
+        Named::End, Named::PageUp, Named::PageDown, Named::Insert, Named::Delete, Named::Enter,
+        Named::Tab, Named::Escape, Named::Backspace, Named::F1, Named::F2, Named::F3, Named::F4,
+        Named::F5, Named::F6, Named::F7, Named::F8, Named::F9, Named::F10, Named::F11, Named::F12,
+    ];
+    keys.into_iter()
+        .find(|key| format!("{key:?}").trim_start_matches("Arrow") == name)
 }
 
 fn unescape(line: &str) -> Vec<u8> {
@@ -63,10 +95,17 @@ pub fn run(steps: Vec<Step>, tx: UnboundedSender<Message>, output: Arc<AtomicU64
         // leading `sleep <ms>` line; wait for the OSC 133 prompt marker in M5.
         settle(&output);
         for step in steps {
-            match step {
-                Step::Sleep(duration) => thread::sleep(duration),
-                Step::Type(bytes) => drop(tx.unbounded_send(Message::Input(bytes))),
-            }
+            let message = match step {
+                Step::Sleep(duration) => {
+                    thread::sleep(duration);
+                    continue;
+                }
+                Step::Type(bytes) => Message::Input(bytes),
+                // The wheel counts lines up, the script down.
+                Step::Scroll(lines) => Message::Scroll(lines.saturating_neg()),
+                Step::Key(key) => Message::Key(key),
+            };
+            let _ = tx.unbounded_send(message);
         }
         settle(&output);
         let _ = tx.unbounded_send(Message::ScriptDone);
@@ -99,6 +138,24 @@ mod tests {
                 Step::Type(b"\x1b[A\r".to_vec()),
                 Step::Type(b"printf '\\e[1m'\n".to_vec()),
                 Step::Type(b"sleep soon".to_vec()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_scroll_and_key_directives() {
+        let steps =
+            parse("scroll -100\nscroll 20\nkey Up\nkey F12\nkey PageDown\nkey Nope\nscroll up\n");
+        assert_eq!(
+            steps,
+            [
+                Step::Scroll(-100),
+                Step::Scroll(20),
+                Step::Key(Named::ArrowUp),
+                Step::Key(Named::F12),
+                Step::Key(Named::PageDown),
+                Step::Type(b"key Nope".to_vec()),
+                Step::Type(b"scroll up".to_vec()),
             ]
         );
     }

@@ -15,8 +15,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use iced::futures::channel::mpsc::{self, UnboundedSender};
 use iced::futures::{Stream, StreamExt, stream};
+use iced::keyboard::key::Named;
 use iced::widget::container;
 use iced::{Element, Padding, Size, Subscription, Task, window};
+use myterm_core::alacritty_terminal::grid::Scroll;
+use myterm_core::alacritty_terminal::term::TermMode;
 use myterm_core::alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
 use myterm_core::{EventSink, Pane, PaneConfig, PaneEvent, PaneSize, Snapshot};
 use tracing_subscriber::EnvFilter;
@@ -75,8 +78,27 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(parsed)
 }
 
+/// Settings the terminal's input follows. M2 loads them from config.toml.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Settings {
+    /// `terminal.option_as_meta`.
+    option_as_meta: OptionAsMeta,
+}
+
+/// Which Option keys act as Meta (Esc + key) instead of typing macOS's Option characters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)] // only the default until M2 reads config.toml
+enum OptionAsMeta {
+    None,
+    #[default]
+    Left,
+    Right,
+    Both,
+}
+
 struct App {
     args: Args,
+    settings: Settings,
     pane: Option<Pane>,
     snapshot: Snapshot,
     size: PaneSize,
@@ -92,7 +114,13 @@ enum Message {
     /// The channel into the app is open: spawn the shell with this sender.
     Ready(UnboundedSender<Message>),
     Pane(PaneEvent),
+    /// Bytes for the program; the view first scrolls back to the bottom.
     Input(Vec<u8>),
+    /// A named key from `--script`.
+    Key(Named),
+    /// The wheel outside mouse reporting, in lines up (negative: down): arrow keys on the
+    /// alternate screen, else the view moves through the scrollback.
+    Scroll(i32),
     Resize(PaneSize),
     Scale(f32),
     /// The window gained (`true`) or lost keyboard focus.
@@ -106,6 +134,7 @@ impl App {
     fn new(args: Args) -> (Self, Task<Message>) {
         let app = App {
             args,
+            settings: Settings::default(),
             pane: None,
             snapshot: Snapshot::default(),
             size: PaneConfig::default().size,
@@ -141,11 +170,16 @@ impl App {
             Message::Pane(PaneEvent::Exited(_)) => return iced::exit(),
             // Bell, OSC 52 and shell-integration markers come in later milestones.
             Message::Pane(_) => {}
-            Message::Input(bytes) => {
-                if let Some(pane) = &self.pane {
-                    pane.write(bytes);
+            Message::Input(bytes) => self.write(bytes),
+            Message::Key(key) => {
+                if let Some(bytes) = terminal::encode_named(key, self.snapshot.mode) {
+                    self.write(bytes);
                 }
             }
+            Message::Scroll(lines) => match terminal::alternate_scroll(lines, self.snapshot.mode) {
+                Some(arrows) => self.write(arrows),
+                None => self.scroll(Scroll::Delta(lines)),
+            },
             Message::Resize(size) => {
                 self.size = size;
                 if let Some(pane) = &self.pane {
@@ -154,7 +188,14 @@ impl App {
                 }
             }
             Message::Scale(scale) => self.scale = scale,
-            Message::Focused(focused) => self.focused = focused,
+            Message::Focused(focused) => {
+                self.focused = focused;
+                if let Some(pane) = &self.pane
+                    && self.snapshot.mode.contains(TermMode::FOCUS_IN_OUT)
+                {
+                    pane.write(if focused { &b"\x1b[I"[..] } else { b"\x1b[O" });
+                }
+            }
             Message::ScriptDone => {
                 if let Some(path) = self.args.screenshot.clone() {
                     return window::latest()
@@ -170,6 +211,24 @@ impl App {
             Message::Frame => return iced::exit(),
         }
         Task::none()
+    }
+
+    /// Send input to the program, scrolling back to the bottom first like other terminals do.
+    fn write(&mut self, bytes: Vec<u8>) {
+        if self.snapshot.display_offset != 0 {
+            self.scroll(Scroll::Bottom);
+        }
+        if let Some(pane) = &self.pane {
+            pane.write(bytes);
+        }
+    }
+
+    /// Move the view through the scrollback.
+    fn scroll(&mut self, scroll: Scroll) {
+        if let Some(pane) = &self.pane {
+            pane.with_terminal(|terminal| terminal.term_mut().scroll_display(scroll));
+            pane.update_snapshot(&mut self.snapshot);
+        }
     }
 
     fn spawn(&mut self, tx: UnboundedSender<Message>) -> Task<Message> {
@@ -207,6 +266,7 @@ impl App {
             self.size,
             self.scale,
             self.focused,
+            self.settings,
         ))
         .padding(Padding {
             top: TITLE_BAR + PADDING,
