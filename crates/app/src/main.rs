@@ -478,7 +478,7 @@ impl App {
                     slot.git = git;
                 }
             }
-            Message::Pane(id, PaneEvent::Exited(_)) => return self.shell_exited(id),
+            Message::Pane(id, PaneEvent::Exited(_)) => return self.close(id),
             Message::Pane(_, PaneEvent::ClipboardStore(text)) => return clipboard::write(text),
             Message::Pane(_, _) => {}
             Message::Focus(id) => self.focus_id(id),
@@ -494,7 +494,10 @@ impl App {
                 }
             }
             Message::TabDrop => self.dragging = None,
-            Message::CloseTab(index) => return self.close_tab(index),
+            Message::CloseTab(index) => {
+                let closed = self.desk.close_tab(index);
+                return self.closed(closed);
+            }
             Message::RenameText(text) => self.rename_text = text,
             Message::RenameSubmit => {
                 let text = self.rename_text.trim().to_owned();
@@ -690,13 +693,13 @@ impl App {
                 }
             }
             Action::Paste => return clipboard::read().map(Message::Pasted),
-            Action::NewTab => return self.open_tab(),
-            Action::Close => return self.close_focused(),
+            Action::NewTab => return self.open_shell(None),
+            Action::Close => return self.close(self.desk.focused_id()),
             Action::Tab(n) => self.desk.select(n.saturating_sub(1) as usize),
             Action::TabPrev => self.desk.cycle(-1),
             Action::TabNext => self.desk.cycle(1),
-            Action::SplitRight => return self.open_split(Axis::Vertical),
-            Action::SplitDown => return self.open_split(Axis::Horizontal),
+            Action::SplitRight => return self.open_shell(Some(Axis::Vertical)),
+            Action::SplitDown => return self.open_shell(Some(Axis::Horizontal)),
             Action::Focus(direction) => self.desk.focus_neighbor(direction),
             Action::ZoomPane => self.desk.zoom(),
             Action::Rename => {
@@ -1190,7 +1193,8 @@ impl App {
         Task::none()
     }
 
-    fn open_tab(&mut self) -> Task<Message> {
+    /// A shell in the focused pane's folder, in a new tab or in a split of that pane.
+    fn open_shell(&mut self, split: Option<Axis>) -> Task<Message> {
         let cwd = self.slot().and_then(|slot| slot.cwd.clone());
         let id = self.next_id;
         self.next_id += 1;
@@ -1200,62 +1204,34 @@ impl App {
         match self.start_shell(&tx, id, cwd.clone(), None) {
             Ok(pane) => {
                 self.insert_slot(id, pane, cwd);
-                self.desk.new_tab(id);
+                match split {
+                    Some(axis) => self.desk.split(axis, id),
+                    None => self.desk.new_tab(id),
+                }
             }
-            Err(err) => tracing::error!("cannot open a tab: {err}"),
+            Err(err) => tracing::error!("cannot start a shell: {err}"),
         }
         Task::none()
     }
 
-    fn open_split(&mut self, axis: Axis) -> Task<Message> {
-        let cwd = self.slot().and_then(|slot| slot.cwd.clone());
-        let id = self.next_id;
-        self.next_id += 1;
-        let Some(tx) = self.events() else {
-            return Task::none();
-        };
-        match self.start_shell(&tx, id, cwd.clone(), None) {
-            Ok(pane) => {
-                self.insert_slot(id, pane, cwd);
-                self.desk.split(axis, id);
-            }
-            Err(err) => tracing::error!("cannot split: {err}"),
-        }
-        Task::none()
+    /// Close the pane of shell `id`. Its `Exited` arrives after the pane is gone and closes nothing.
+    fn close(&mut self, id: u64) -> Task<Message> {
+        let closed = self.desk.close(id);
+        self.closed(closed)
     }
 
-    fn close_tab(&mut self, index: usize) -> Task<Message> {
-        match self.desk.close_tab(index) {
-            layout::Closed::Tab(ids) => {
+    /// Drop the shells the desk let go of. Quit after the last tab.
+    fn closed(&mut self, closed: Option<layout::Closed>) -> Task<Message> {
+        match closed {
+            Some(layout::Closed::Shells(ids)) => {
                 for id in ids {
                     self.slots.remove(&id);
                 }
                 Task::none()
             }
-            layout::Closed::Last => iced::exit(),
-            layout::Closed::Pane(_) => Task::none(),
+            Some(layout::Closed::Last) => iced::exit(),
+            None => Task::none(),
         }
-    }
-
-    fn close_focused(&mut self) -> Task<Message> {
-        match self.desk.close_focused() {
-            layout::Closed::Pane(id) => {
-                self.slots.remove(&id);
-                Task::none()
-            }
-            layout::Closed::Tab(ids) => {
-                for id in ids {
-                    self.slots.remove(&id);
-                }
-                Task::none()
-            }
-            layout::Closed::Last => iced::exit(),
-        }
-    }
-
-    fn shell_exited(&mut self, id: u64) -> Task<Message> {
-        self.focus_id(id);
-        self.close_focused()
     }
 
     /// The channel `new` created. Stored so later tabs can send on it.

@@ -15,13 +15,11 @@ pub struct Tab {
     pub name: Option<String>,
 }
 
-/// What [`Desk::close_focused`] removed.
+/// What [`Desk::close`] or [`Desk::close_tab`] removed.
 pub enum Closed {
-    /// One split; the tab stays.
-    Pane(u64),
-    /// The tab, and every shell it held.
-    Tab(Vec<u64>),
-    /// That was the last tab.
+    /// The panes of these shells. Another tab is still open.
+    Shells(Vec<u64>),
+    /// It was the last tab. The desk keeps it, so the window can still draw until the app exits.
     Last,
 }
 
@@ -113,43 +111,38 @@ impl Desk {
         }
     }
 
-    /// Close a whole tab, splits included.
-    pub fn close_tab(&mut self, index: usize) -> Closed {
-        if index >= self.tabs.len() {
-            return Closed::Pane(0);
+    /// Close the pane that shows shell `id`, in whichever tab holds it, or that tab when
+    /// it is the only pane. `None` when no pane shows `id`, as for the exit of a closed shell.
+    pub fn close(&mut self, id: u64) -> Option<Closed> {
+        let (index, pane) = self.tabs.iter().enumerate().find_map(|(index, tab)| {
+            let (pane, _) = tab.grid.iter().find(|(_, shell)| **shell == id)?;
+            Some((index, *pane))
+        })?;
+        let tab = &mut self.tabs[index];
+        if tab.grid.len() == 1 {
+            return self.close_tab(index);
         }
-        self.current = index;
-        let ids: Vec<u64> = self.tabs[index].grid.iter().map(|(_, id)| *id).collect();
-        // Drop every split by closing down to one, then the tab.
-        while self.tabs[index].grid.len() > 1 {
-            let focus = self.tabs[index].focus;
-            let (_, sibling) = self.tabs[index].grid.close(focus).expect("split");
-            self.tabs[index].focus = sibling;
+        let (_, sibling) = tab.grid.close(pane)?;
+        if tab.focus == pane {
+            tab.focus = sibling;
         }
-        self.tabs.remove(index);
-        if self.tabs.is_empty() {
-            return Closed::Last;
-        }
-        self.current = index.min(self.tabs.len() - 1);
-        Closed::Tab(ids)
+        Some(Closed::Shells(vec![id]))
     }
 
-    pub fn close_focused(&mut self) -> Closed {
-        let tab = self.tab_mut();
-        if tab.grid.len() > 1 {
-            let id = *tab.grid.get(tab.focus).expect("focused pane");
-            let (_, sibling) = tab.grid.close(tab.focus).expect("close a split");
-            tab.focus = sibling;
-            return Closed::Pane(id);
+    /// Close tab `index`, splits included. `None` when there is no such tab.
+    pub fn close_tab(&mut self, index: usize) -> Option<Closed> {
+        if index >= self.tabs.len() {
+            return None;
         }
-        let index = self.current;
-        let ids: Vec<u64> = self.tabs[index].grid.iter().map(|(_, id)| *id).collect();
-        self.tabs.remove(index);
-        if self.tabs.is_empty() {
-            return Closed::Last;
+        if self.tabs.len() == 1 {
+            return Some(Closed::Last);
         }
-        self.current = index.min(self.tabs.len() - 1);
-        Closed::Tab(ids)
+        let tab = self.tabs.remove(index);
+        // The current tab stays in front; closing it brings the next one, or the new last one.
+        if index < self.current || self.current == self.tabs.len() {
+            self.current -= 1;
+        }
+        Some(Closed::Shells(tab.grid.iter().map(|(_, id)| *id).collect()))
     }
 }
 
@@ -165,9 +158,9 @@ mod tests {
         assert_eq!(desk.tab().grid.len(), 2);
         desk.focus_neighbor(Direction::Left);
         assert_eq!(desk.focused_id(), 1);
-        assert!(matches!(desk.close_focused(), Closed::Pane(1)));
+        assert!(matches!(desk.close(1), Some(Closed::Shells(ids)) if ids == [1]));
         assert_eq!(desk.focused_id(), 2);
-        assert!(matches!(desk.close_focused(), Closed::Last));
+        assert!(matches!(desk.close(2), Some(Closed::Last)));
     }
 
     #[test]
@@ -181,8 +174,30 @@ mod tests {
         assert_eq!(desk.focused_id(), 1);
         assert_eq!(desk.current, 1);
         desk.select(0);
-        assert!(matches!(desk.close_focused(), Closed::Tab(ids) if ids == vec![2]));
+        assert!(matches!(desk.close(desk.focused_id()), Some(Closed::Shells(ids)) if ids == [2]));
         assert_eq!(desk.focused_id(), 1);
+    }
+
+    #[test]
+    fn a_shell_closes_only_its_own_pane_wherever_it_is() {
+        let mut desk = Desk::new(1);
+        desk.new_tab(2);
+        desk.split(Axis::Vertical, 3);
+        desk.new_tab(4);
+        desk.select(1);
+        // A shell exits behind the current tab, or beside the focused pane: only its pane goes.
+        assert!(matches!(desk.close(4), Some(Closed::Shells(ids)) if ids == [4]));
+        assert!(matches!(desk.close(2), Some(Closed::Shells(ids)) if ids == [2]));
+        assert_eq!((desk.current, desk.focused_id()), (1, 3));
+        // The exit of a shell whose pane was closed already closes nothing.
+        assert!(desk.close(4).is_none());
+        // Closing a tab before the current one keeps the current one in front.
+        assert!(matches!(desk.close_tab(0), Some(Closed::Shells(ids)) if ids == [1]));
+        assert_eq!((desk.current, desk.focused_id()), (0, 3));
+        assert!(desk.close_tab(1).is_none());
+        // The last tab stays, so the window can still draw until the app exits.
+        assert!(matches!(desk.close_tab(0), Some(Closed::Last)));
+        assert_eq!(desk.focused_id(), 3);
     }
 
     #[test]
