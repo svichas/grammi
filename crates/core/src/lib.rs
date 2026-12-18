@@ -127,7 +127,7 @@ pub type EventSink = Arc<dyn Fn(PaneEvent) + Send + Sync>;
 /// Rows are viewport rows: row 0 is the top of what is on screen, whatever the
 /// scroll position. Grid points (selection) use `alacritty_terminal` lines, so
 /// viewport row `r` is grid line `r - display_offset`.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Snapshot {
     /// Visible rows, top to bottom; each has exactly `cols` cells.
     pub rows: Vec<Vec<Cell>>,
@@ -144,12 +144,6 @@ pub struct Snapshot {
     pub selection: Option<SelectionRange>,
     /// Colors the program set with OSC 4/10/11/12; they override the theme.
     pub colors: Colors,
-}
-
-impl Default for Snapshot {
-    fn default() -> Self {
-        todo!()
-    }
 }
 
 /// Where and how to draw the cursor, in viewport coordinates.
