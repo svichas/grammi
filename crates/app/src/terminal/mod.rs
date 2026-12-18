@@ -31,6 +31,12 @@ pub struct Look {
     pub cursor_on: bool,
 }
 
+/// The font for `family`.
+// shortcut: no fallback yet; the fonts task falls back to Menlo when `family` is missing.
+pub fn font(family: &'static str) -> Font {
+    Font::with_name(family)
+}
+
 impl Look {
     /// What the cell size depends on.
     fn metrics(&self) -> (Font, f32, f32) {

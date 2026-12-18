@@ -141,8 +141,11 @@ impl Default for Shell {
     }
 }
 
-/// `~/.config/myterm/config.toml`.
+/// `$MYTERM_CONFIG` (tests and scripted runs), else `~/.config/myterm/config.toml`.
 pub fn path() -> PathBuf {
+    if let Some(path) = std::env::var_os("MYTERM_CONFIG") {
+        return path.into();
+    }
     let home = std::env::var_os("HOME").unwrap_or_default();
     Path::new(&home).join(".config/myterm/config.toml")
 }
@@ -154,6 +157,12 @@ pub fn load(path: &Path) -> Result<Config, String> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(err) => Err(format!("{}: {err}", path.display())),
     }
+}
+
+/// The config at `path` each time it is saved: `Err` when it does not parse.
+// shortcut: stub, no live reload yet; the config task fills it in.
+pub fn watch(_path: PathBuf) -> iced::Subscription<Result<Config, String>> {
+    iced::Subscription::none()
 }
 
 /// Open the config in the default text editor, writing [`TEMPLATE`] first if it is missing.

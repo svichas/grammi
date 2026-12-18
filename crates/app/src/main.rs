@@ -20,8 +20,9 @@ use std::time::Duration;
 use iced::futures::channel::mpsc::{self, UnboundedSender};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::key::Named;
-use iced::widget::container;
-use iced::{Element, Font, Padding, Size, Subscription, Task, keyboard, window};
+use iced::theme::Mode;
+use iced::widget::{column, container, text};
+use iced::{Element, Fill, Padding, Size, Subscription, Task, keyboard, window};
 use myterm_core::alacritty_terminal::grid::Scroll;
 use myterm_core::alacritty_terminal::term::TermMode;
 use myterm_core::alacritty_terminal::vte::ansi::{
@@ -138,6 +139,10 @@ struct App {
     config_path: PathBuf,
     settings: Settings,
     look: Look,
+    /// The system appearance, for `theme = "auto"`.
+    mode: Mode,
+    /// A config or theme error, shown in a bar until the next good save.
+    error: Option<String>,
     pane: Option<Pane>,
     snapshot: Snapshot,
     size: PaneSize,
@@ -167,6 +172,9 @@ enum Message {
     Action(Action),
     /// Half a cursor blink period passed.
     Blink,
+    /// The config file was saved.
+    Config(Result<Config, String>),
+    SystemTheme(Mode),
     /// `--script` typed everything and the output settled.
     ScriptDone,
     Frame,
@@ -175,16 +183,15 @@ enum Message {
 impl App {
     fn new(args: Args) -> (Self, Task<Message>) {
         let config_path = config::path();
-        let config = config::load(&config_path).unwrap_or_else(|err| {
-            tracing::warn!("{err}; using the default settings");
-            Config::default()
-        });
-        let app = App {
+        let loaded = config::load(&config_path);
+        let mut app = App {
             args,
-            settings: settings(&config),
-            look: look(&config),
-            config,
+            settings: Settings::default(),
+            look: look(&Config::default(), 0.0),
+            config: Config::default(),
             config_path,
+            mode: Mode::None,
+            error: None,
             pane: None,
             snapshot: Snapshot::default(),
             size: PaneConfig::default().size,
@@ -193,12 +200,52 @@ impl App {
             focused: true,
             has_output: false,
         };
-        (
-            app,
-            window::latest()
-                .and_then(window::scale_factor)
-                .map(Message::Scale),
-        )
+        match loaded {
+            Ok(config) => app.apply(config),
+            Err(err) => {
+                tracing::warn!("{err}; using the default settings");
+                app.apply(Config::default());
+                app.error = Some(err);
+            }
+        }
+        let scale = window::latest()
+            .and_then(window::scale_factor)
+            .map(Message::Scale);
+        let mode = iced::system::theme().map(Message::SystemTheme);
+        (app, Task::batch([scale, mode]))
+    }
+
+    /// Use `config`: input settings, look and the pane's options. Zoom carries over.
+    fn apply(&mut self, config: Config) {
+        let zoom = self.look.font_size - self.config.font.size;
+        self.settings = settings(&config);
+        self.look = Look {
+            cursor_on: self.look.cursor_on,
+            ..look(&config, zoom)
+        };
+        self.config = config;
+        self.error = None;
+        self.select_theme();
+        if let Some(pane) = &self.pane {
+            let (lines, cursor) = (
+                self.config.terminal.scrollback_lines,
+                cursor_style(&self.config.cursor),
+            );
+            pane.with_terminal(|terminal| terminal.set_options(lines, cursor));
+            pane.update_snapshot(&mut self.snapshot);
+        }
+    }
+
+    fn select_theme(&mut self) {
+        let dir = self.config_path.with_file_name("themes");
+        match theme::select(&self.config.theme.name, self.mode, &dir) {
+            Ok(theme) => self.look.theme = theme,
+            Err(err) => {
+                tracing::warn!("{err}");
+                self.look.theme = Theme::default();
+                self.error = Some(err);
+            }
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -253,6 +300,15 @@ impl App {
             }
             Message::Action(action) => self.run(action),
             Message::Blink => self.look.cursor_on = !self.look.cursor_on,
+            Message::Config(Ok(config)) => self.apply(config),
+            Message::Config(Err(err)) => {
+                tracing::warn!("{err}");
+                self.error = Some(err);
+            }
+            Message::SystemTheme(mode) => {
+                self.mode = mode;
+                self.select_theme();
+            }
             Message::ScriptDone => {
                 if let Some(path) = self.args.screenshot.clone() {
                     return window::latest()
@@ -337,7 +393,7 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         let padding = self.config.window.padding;
-        container(terminal::View::new(
+        let terminal = container(terminal::View::new(
             &self.snapshot,
             self.size,
             self.scale,
@@ -349,13 +405,30 @@ impl App {
             top: TITLE_BAR + padding,
             ..Padding::new(padding)
         })
-        .into()
+        .height(Fill);
+        let Some(error) = &self.error else {
+            return terminal.into();
+        };
+        // shortcut: plain red bar; style it with the theme's UI colors when tabs land (M4).
+        let theme = &self.look.theme;
+        let (bar, ink) = (theme.ansi[1], theme.background);
+        let bar = container(text(error).font(self.look.font).size(12))
+            .padding([4.0, padding])
+            .width(Fill)
+            .style(move |_| container::Style {
+                background: Some(rgb(bar).into()),
+                text_color: Some(rgb(ink)),
+                ..container::Style::default()
+            });
+        column![terminal, bar].into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             Subscription::run(channel),
             keyboard::listen().filter_map(shortcut),
+            config::watch(self.config_path.clone()).map(Message::Config),
+            iced::system::theme_changes().map(Message::SystemTheme),
         ];
         if self.focused && self.snapshot.cursor.is_some_and(|cursor| cursor.blinking) {
             subscriptions.push(Subscription::run(blink));
@@ -391,17 +464,21 @@ fn settings(config: &Config) -> Settings {
     }
 }
 
-/// The font and theme `config` asks for, at zoom 0.
-fn look(config: &Config) -> Look {
+/// The font `config` asks for, `zoom` points larger; the theme is picked by `select_theme`.
+fn look(config: &Config, zoom: f32) -> Look {
     // shortcut: leaks the family name (a few bytes) per config load; intern it if reloads get frequent.
     let family: &'static str = Box::leak(config.font.family.clone().into_boxed_str());
     Look {
-        font: Font::with_name(family),
-        font_size: config.font.size.clamp(FONT_SIZES.0, FONT_SIZES.1),
+        font: terminal::font(family),
+        font_size: (config.font.size + zoom).clamp(FONT_SIZES.0, FONT_SIZES.1),
         line_height: config.font.line_height,
         theme: Theme::default(),
         cursor_on: true,
     }
+}
+
+fn rgb(c: myterm_core::alacritty_terminal::vte::ansi::Rgb) -> iced::Color {
+    iced::Color::from_rgb8(c.r, c.g, c.b)
 }
 
 fn cursor_style(cursor: &config::Cursor) -> CursorStyle {

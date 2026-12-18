@@ -1,6 +1,9 @@
 //! Color themes. M2 adds the tuned built-in dark and light themes, `auto`
 //! (following macOS appearance) and user theme files.
 
+use std::path::Path;
+
+use iced::theme::Mode;
 use myterm_core::alacritty_terminal::vte::ansi::Rgb;
 
 /// A theme's colors. Program-set colors (OSC 4/10/11/12) win over these.
@@ -29,6 +32,13 @@ impl Default for Theme {
             ansi: ansi.map(hex),
         }
     }
+}
+
+/// The theme `name` picks: `auto` follows the system `mode`, `dark` and `light` are built in,
+/// and any other name is a file in `dir` (`<dir>/<name>.toml`).
+// shortcut: stub, always the M1 palette; the themes task fills it in.
+pub fn select(_name: &str, _mode: Mode, _dir: &Path) -> Result<Theme, String> {
+    Ok(Theme::default())
 }
 
 const fn hex(v: u32) -> Rgb {
