@@ -99,9 +99,20 @@ Smoke tests, at most 10:
 8. A prompt that uses oh-my-zsh, Powerlevel10k or starship still draws, and the mark from step 2 still appears.
 
 ## M6 SSH
-- [ ] Hosts from `~/.ssh/config` (named, no wildcards, follows Include)
-- [ ] "SSH to host" in new tab or split; remote host in tab title; remote badge
-- [ ] OSC 52 and OSC 7 over SSH; documented remote integration snippet
+- [x] Hosts from `~/.ssh/config` (named, no wildcards, follows Include)
+- [x] "SSH to host" in new tab or split; remote host in tab title; remote badge
+- [x] OSC 52 and OSC 7 over SSH; documented remote integration snippet
+
+`/usr/bin/ssh` is the whole client (D19). Enter on a host opens a tab; Shift+Enter splits right. The tab gets a dot and the host name immediately. OSC 52 already rides the PTY. Prompt marks and the remote directory need `shell/remote.zsh` on the server.
+
+Smoke tests, at most 10:
+
+1. Cmd+K, type a name from `~/.ssh/config`. The row says "SSH to" that name.
+2. Enter. A new tab opens and its title is the host, with a dot beside it. `ssh` is asking for the connection, not a typed command.
+3. Close it. Cmd+K, same host, Shift+Enter. The pane splits to the right instead of a new tab.
+4. A `Host *` line does not appear. A host pulled in by `Include` does.
+5. On a server, source `shell/remote.zsh` from `~/.zshrc`. A new local tab after `cd` there opens in that directory, and a failed command shows the mark.
+6. From vim on that server, copy a line. It lands on the macOS clipboard.
 
 ## M7 Performance and polish (human checkpoint)
 - [ ] Every budget measured; hot paths profiled

@@ -4,17 +4,19 @@
 //! [`CommandIndex::recent`], which waits for the index thread to answer.
 //!
 //! This file is the cross-crate contract. Changing a public item here needs a
-//! `docs/DECISIONS.md` entry. SSH hosts land in M6.
+//! `docs/DECISIONS.md` entry.
 
 use std::path::{Path, PathBuf};
 
 mod finder;
 mod history;
 mod index;
+mod ssh;
 
 pub use finder::Finder;
 pub use history::parse_zsh_history;
 pub use index::CommandIndex;
+pub use ssh::ssh_hosts;
 
 /// Identifier the UI assigns to a pane.
 pub type PaneId = u64;
@@ -44,12 +46,6 @@ pub fn load_snippets(path: &Path) -> Vec<String> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(str::to_owned)
         .collect()
-}
-
-/// Named `Host` entries from an ssh config, skipping wildcard patterns and
-/// following `Include`. Read only. Implemented in M6.
-pub fn ssh_hosts(_config: &Path) -> Vec<String> {
-    todo!()
 }
 
 /// What a palette row is.

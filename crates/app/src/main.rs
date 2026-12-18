@@ -300,6 +300,8 @@ enum Message {
     /// Move the palette selection by this many rows.
     PaletteMove(i32),
     PaletteGo,
+    /// Enter with Shift: open the host in a split instead of a tab.
+    PaletteSplit,
     /// Choose the row at this index in the visible list.
     PalettePick(usize),
     PaletteClose,
@@ -518,9 +520,10 @@ impl App {
                 if let Some(palette) = &mut self.palette {
                     palette.selected = index;
                 }
-                return self.confirm_palette();
+                return self.confirm_palette(false);
             }
-            Message::PaletteGo => return self.confirm_palette(),
+            Message::PaletteGo => return self.confirm_palette(false),
+            Message::PaletteSplit => return self.confirm_palette(true),
             Message::PaletteClose => self.palette = None,
             Message::FinderReady => {
                 // set_items notifies once per row; an empty query does not use those results.
@@ -842,6 +845,14 @@ impl App {
                 text,
             });
         }
+        if let Some(home) = std::env::var_os("HOME") {
+            for host in myterm_features::ssh_hosts(&PathBuf::from(home).join(".ssh/config")) {
+                items.push(Item {
+                    kind: ItemKind::Host,
+                    text: host,
+                });
+            }
+        }
         for (name, _) in palette::actions() {
             items.push(Item {
                 kind: ItemKind::Action,
@@ -891,7 +902,7 @@ impl App {
         }
     }
 
-    fn confirm_palette(&mut self) -> Task<Message> {
+    fn confirm_palette(&mut self, split: bool) -> Task<Message> {
         let pick = self
             .palette
             .as_ref()
@@ -903,6 +914,7 @@ impl App {
                 Task::none()
             }
             Some(palette::Pick::Run(action)) => self.run(action),
+            Some(palette::Pick::Ssh(host)) => self.open_ssh(host, split),
             None => Task::none(),
         }
     }
@@ -1022,10 +1034,43 @@ impl App {
         "myterm".into()
     }
 
+    /// The focused pane of this tab was started with ssh, or a remote OSC 7 arrived.
+    fn tab_remote(&self, index: usize) -> bool {
+        let tab = &self.desk.tabs[index];
+        tab.grid
+            .get(tab.focus)
+            .copied()
+            .is_some_and(|id| self.slots.get(&id).is_some_and(|slot| slot.host.is_some()))
+    }
+
     fn start_shell(
         &self,
         tx: &UnboundedSender<Message>,
         id: u64,
+        cwd: Option<PathBuf>,
+        output: Option<Arc<AtomicU64>>,
+    ) -> std::io::Result<Pane> {
+        self.spawn_pane(
+            tx,
+            id,
+            self.config.shell.program.clone(),
+            vec!["-l".into()],
+            self.config.shell.integration,
+            cwd,
+            output,
+        )
+    }
+
+    /// `integration` is for zsh. ssh is `/usr/bin/ssh` with the host as its only argument,
+    /// so the user's keys, agent and config are used and we never speak the protocol.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_pane(
+        &self,
+        tx: &UnboundedSender<Message>,
+        id: u64,
+        program: PathBuf,
+        args: Vec<String>,
+        integration: bool,
         cwd: Option<PathBuf>,
         output: Option<Arc<AtomicU64>>,
     ) -> std::io::Result<Pane> {
@@ -1040,16 +1085,50 @@ impl App {
         };
         Pane::spawn(
             PaneConfig {
-                program: self.config.shell.program.clone(),
+                program,
+                args,
                 cwd,
                 size: PaneConfig::default().size,
                 scrollback_lines: self.config.terminal.scrollback_lines,
                 cursor: cursor_style(&self.config.cursor),
-                shell_integration: self.config.shell.integration,
-                ..PaneConfig::default()
+                shell_integration: integration,
+                env: Vec::new(),
             },
             sink,
         )
+    }
+
+    /// A new tab, or a split to the right of the focused pane. The host is the title
+    /// immediately; a later OSC 7 from the server can replace it.
+    fn open_ssh(&mut self, host: String, split: bool) -> Task<Message> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let Some(tx) = self.events() else {
+            return Task::none();
+        };
+        match self.spawn_pane(
+            &tx,
+            id,
+            PathBuf::from("/usr/bin/ssh"),
+            vec![host.clone()],
+            false,
+            None,
+            None,
+        ) {
+            Ok(pane) => {
+                self.insert_slot(id, pane, None);
+                if let Some(slot) = self.slots.get_mut(&id) {
+                    slot.host = Some(host);
+                }
+                if split {
+                    self.desk.split(Axis::Vertical, id);
+                } else {
+                    self.desk.new_tab(id);
+                }
+            }
+            Err(err) => tracing::error!("cannot start ssh: {err}"),
+        }
+        Task::none()
     }
 
     fn insert_slot(&mut self, id: u64, pane: Pane, cwd: Option<PathBuf>) {
@@ -1296,13 +1375,20 @@ impl App {
                     .into()
             } else {
                 let color = if current { ink } else { quiet };
-                let mut items = vec![
+                let mut items = Vec::new();
+                if self.tab_remote(index) {
+                    items.push(text("●").size(9).color(rgb(self.look.theme.ansi[4])).into());
+                }
+                items.push(
                     tab_press(label, color, Message::Action(Action::Tab(index as u8 + 1))).into(),
-                ];
+                );
                 if self.hover == Some(index) {
                     items.push(tab_press("×", quiet, Message::CloseTab(index)).into());
                 }
-                row(items).spacing(2).into()
+                row(items)
+                    .spacing(4)
+                    .align_y(iced::alignment::Vertical::Center)
+                    .into()
             };
             let fill = current.then_some(chip);
             tabs.push(
@@ -1482,6 +1568,7 @@ fn palette_key(event: keyboard::Event) -> Option<Message> {
         keyboard::Key::Named(Named::Escape) => Some(Message::PaletteClose),
         keyboard::Key::Named(Named::ArrowUp) => Some(Message::PaletteMove(-1)),
         keyboard::Key::Named(Named::ArrowDown) => Some(Message::PaletteMove(1)),
+        keyboard::Key::Named(Named::Enter) if modifiers.shift() => Some(Message::PaletteSplit),
         _ => None,
     }
 }

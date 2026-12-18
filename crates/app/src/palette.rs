@@ -1,5 +1,5 @@
-//! Cmd+K. A chosen command is inserted; an action runs. Nothing is executed
-//! as a shell command.
+//! Cmd+K. A command is inserted, an action runs, and a host opens `ssh`.
+//! A history row or a snippet is never executed.
 
 use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Element, Fill, Length};
@@ -24,13 +24,15 @@ pub struct Palette {
 pub enum Pick {
     Insert(String),
     Run(Action),
+    /// Open this host with `/usr/bin/ssh`.
+    Ssh(String),
 }
 
 pub fn choose(items: &[Item], shown: &[usize], selected: usize) -> Option<Pick> {
     let item = items.get(*shown.get(selected)?)?;
     match &item.kind {
         ItemKind::Action => Action::from_name(&item.text).map(Pick::Run),
-        ItemKind::Host => None,
+        ItemKind::Host => Some(Pick::Ssh(item.text.clone())),
         _ => Some(Pick::Insert(item.text.clone())),
     }
 }
@@ -80,6 +82,7 @@ pub fn label(item: &Item) -> String {
             .find(|(name, _)| *name == item.text)
             .map(|(_, label)| (*label).to_owned())
             .unwrap_or_else(|| item.text.clone()),
+        ItemKind::Host => format!("SSH to {}", item.text),
         _ => item.text.clone(),
     }
 }
@@ -92,7 +95,7 @@ pub fn view<'a>(palette: &'a Palette, look: &'a Look) -> Element<'a, Message> {
         mix(theme.background, theme.foreground, 0.12),
         mix(theme.background, theme.foreground, 0.06),
     );
-    let input = text_input("Search history, snippets, actions", &palette.query)
+    let input = text_input("Search history, snippets, actions, hosts", &palette.query)
         .id(iced::widget::Id::new("palette"))
         .on_input(Message::PaletteQuery)
         .on_submit(Message::PaletteGo)
@@ -210,6 +213,11 @@ mod tests {
         match choose(&items, &[1], 0) {
             Some(Pick::Run(Action::NewTab)) => {}
             other => panic!("action: {other:?}"),
+        }
+        let hosts = vec![item(ItemKind::Host, "example")];
+        match choose(&hosts, &[0], 0) {
+            Some(Pick::Ssh(host)) => assert_eq!(host, "example"),
+            other => panic!("host: {other:?}"),
         }
         assert!(choose(&items, &[], 0).is_none());
     }
