@@ -11,8 +11,8 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 
 ## M0 Skeleton (human checkpoint)
 - [x] core: PTY spawn (`zsh -l`), reader + writer threads, `Terminal`, snapshot, golden test harness (12 golden + 4 PTY tests)
-- [ ] app: iced window (merged title bar), terminal widget, keyboard input, resize, wake-up subscription
-- [ ] Window opens, zsh runs, typing `ls` shows output
+- [x] app: iced window (merged title bar), terminal widget, keyboard input, resize, wake-up subscription, `--screenshot/--script`, `--bench-startup`
+- [x] Window opens, zsh runs, typing `ls` shows output (verified by scripted screenshot, 2026-12-18)
 
 ## M1 Correct terminal
 - [ ] 16 / 256 / truecolor; bold, italic, dim, underline (incl. curly), strikethrough, inverse
@@ -62,9 +62,9 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 
 | Metric | Target | Latest |
 |---|---|---|
-| Launch to first prompt (warm) | ≤ 150 ms | not measured |
-| Idle memory, 1 tab | ≤ 80 MB RSS | not measured |
+| Launch to first prompt (warm) | ≤ 150 ms | M0, indicative: 306 ms to first shell output (x86_64 under Rosetta; the user's own `zsh -l -i` takes 3.1 s, so M1 measures against a clean shell config) |
+| Idle memory, 1 tab | ≤ 80 MB RSS | M0, indicative: 56 MB RSS, 41 MB footprint (x86_64) |
 | Each extra tab | ≤ 10 MB | not measured |
-| Idle CPU | ~0% | not measured |
+| Idle CPU | ~0% | M0: 0.0%, 0 idle wakeups |
 | Keypress to pixels | ≤ 1 frame | not measured |
 | `cat` 100 MB file | responsive, ≤ 2× Alacritty | not measured |

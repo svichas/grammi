@@ -160,7 +160,8 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
 
                 let skip =
                     Flags::HIDDEN | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
-                if c.c == ' ' || c.flags.intersects(skip) {
+                // alacritty keeps a literal '\t' where a tab started, so copies keep the tab.
+                if c.c == ' ' || c.c == '\t' || c.flags.intersects(skip) {
                     continue;
                 }
                 let mut content = c.c.to_string();
