@@ -129,7 +129,7 @@ Smoke tests:
 
 ## M7 Performance and polish (human checkpoint)
 - [ ] Every budget measured; hot paths profiled
-- [ ] `.app` bundle with `cargo-bundle` (icon, Info.plist)
+- [ ] `.app` bundle: `scripts/bundle.sh` builds `target/release/myterm.app` with its Info.plist, so it opens without a Terminal window (a script, not `cargo-bundle`: nothing to install). Still missing: the icon
 - [ ] README: install, run, keybindings, config reference
 
 ## Budgets
