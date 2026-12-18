@@ -13,11 +13,11 @@ mod theme;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iced::futures::channel::mpsc::{self, UnboundedSender};
+use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::key::Named;
 use iced::theme::Mode;
@@ -155,8 +155,6 @@ struct App {
 }
 
 enum Message {
-    /// The channel into the app is open: spawn the shell with this sender.
-    Ready(UnboundedSender<Message>),
     Pane(PaneEvent),
     /// Bytes for the program; the view first scrolls back to the bottom.
     Input(Vec<u8>),
@@ -208,11 +206,17 @@ impl App {
                 app.error = Some(err);
             }
         }
+        // Scan the system fonts and start the shell now, before the window and GPU are up,
+        // so their startup overlaps.
+        std::thread::spawn(iced::advanced::graphics::text::font_system);
+        let (tx, rx) = mpsc::unbounded();
+        *INBOX.lock().unwrap() = Some(rx);
+        let spawned = app.spawn(tx);
         let scale = window::latest()
             .and_then(window::scale_factor)
             .map(Message::Scale);
         let mode = iced::system::theme().map(Message::SystemTheme);
-        (app, Task::batch([scale, mode]))
+        (app, Task::batch([spawned, scale, mode]))
     }
 
     /// Use `config`: input settings, look and the pane's options. Zoom carries over.
@@ -250,7 +254,6 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Ready(tx) => return self.spawn(tx),
             Message::Pane(PaneEvent::Wakeup) => {
                 let Some(pane) = &self.pane else {
                     return Task::none();
@@ -321,7 +324,8 @@ impl App {
                         });
                 }
             }
-            Message::Frame => return iced::exit(),
+            // The first prompt is on screen: stop the clock without timing the teardown.
+            Message::Frame => std::process::exit(0),
         }
         Task::none()
     }
@@ -522,11 +526,13 @@ fn blink() -> impl Stream<Item = Message> {
     rx
 }
 
-/// A channel into the app. Its first message carries the sender; the pane's
-/// event sink and the script runner send through it. No polling: idle means asleep.
+/// The receiving end of the app's channel, until [`channel`] takes it.
+static INBOX: Mutex<Option<UnboundedReceiver<Message>>> = Mutex::new(None);
+
+/// The channel into the app: the pane's event sink and the script runner send through
+/// it, from before the window exists. No polling: idle means asleep.
 fn channel() -> impl Stream<Item = Message> {
-    let (tx, rx) = mpsc::unbounded();
-    stream::iter([Message::Ready(tx)]).chain(rx)
+    stream::iter(INBOX.lock().unwrap().take()).flatten()
 }
 
 fn write_png(path: &Path, shot: &window::Screenshot) -> Result<(), png::EncodingError> {

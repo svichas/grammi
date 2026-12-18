@@ -33,3 +33,10 @@ In `alacritty_terminal` 0.26, `Grid::scroll_up` adds to `display_offset` for eve
 - Cursor blink is a thread ticking every 530 ms. It runs only while the window has focus and the cursor asks to blink, so idle CPU stays at zero by default.
 - JetBrains Mono 2.304 (OFL-1.1): the four static TTFs from JetBrains' GitHub release, in `assets/fonts` with `OFL.txt` and `AUTHORS.txt`, about 1.1 MB, loaded at startup with `application.font`.
 - `--focused` draws as if the window had focus without taking it, so unattended screenshot runs show real cursor shapes and never steal the keyboard from the user.
+
+## D10. Startup: shell and font scan at boot; the budget waits for a native build (2026-12-18)
+Timestamps for each phase (x86_64 under Rosetta, warm): process to `boot` ~50 ms (winit/NSApplication), window + wgpu device + pipelines ~100–140 ms, first draws ~10–20 ms. zsh with an empty config needs ~60 ms to its first output, and the system font scan ~15–25 ms. Both used to run *after* the window and GPU were up.
+- The shell now starts at boot, and its events wait in the app's channel until the subscription runs. The system font scan starts on a thread at boot (`iced::advanced::graphics::text::font_system`), so both overlap the GPU setup.
+- `--bench-startup` exits with `process::exit` on the first frame with shell output, so hyperfine times launch to the first prompt drawn and not the teardown.
+- Result: mean 364 ms → ~200 ms (hyperfine, 20 runs, machine under load). The rest is winit/AppKit plus wgpu/Metal setup, all running translated under Rosetta.
+- Proposal: keep the 150 ms target, and measure it on a native arm64 toolchain (rustup), which is still pending (D2). If a native build still misses it, profile the wgpu setup (adapter and device request, pipeline compilation) before changing the number.
