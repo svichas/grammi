@@ -27,6 +27,7 @@ mb=$(($(stat -f %z "$big") / 1000000))
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 touch "$tmp/.zshrc"
+export MYTERM_CONFIG=$tmp/config.toml # never touch ~/.config/myterm
 export ZDOTDIR=$tmp
 tiny=$tmp/tiny.txt
 echo tiny >"$tiny"

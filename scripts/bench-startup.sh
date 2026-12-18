@@ -10,6 +10,7 @@ cargo build --release
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 touch "$tmp/.zshrc"
+export MYTERM_CONFIG=$tmp/config.toml # never touch ~/.config/myterm
 export ZDOTDIR=$tmp
 
 hyperfine --warmup 3 --runs 20 --export-csv "$tmp/startup.csv" "target/release/myterm --bench-startup"

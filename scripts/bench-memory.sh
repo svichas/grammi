@@ -10,6 +10,7 @@ tmp=$(mktemp -d)
 pid=
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 touch "$tmp/.zshrc"
+export MYTERM_CONFIG=$tmp/config.toml # never touch ~/.config/myterm
 ZDOTDIR=$tmp target/release/myterm &
 pid=$!
 

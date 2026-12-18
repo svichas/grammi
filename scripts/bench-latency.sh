@@ -9,6 +9,7 @@ cargo build --release
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 touch "$tmp/.zshrc"
+export MYTERM_CONFIG=$tmp/config.toml # never touch ~/.config/myterm
 for run in 1 2 3; do
     ZDOTDIR=$tmp target/release/myterm --bench-latency
 done

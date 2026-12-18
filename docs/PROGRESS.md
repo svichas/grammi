@@ -27,6 +27,11 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 - [x] Budgets measured (below); startup over budget, profiling scheduled for M2
 - [x] Fixed an `alacritty_terminal` crash with a scroll region while scrolled back (DECISIONS D8)
 
+### M2 status (2026-12-18, paused at the usage limit)
+- Done and merged: config types plus live reload (notify 8, one-line errors in a red bar, clamping, `MYTERM_CONFIG`); themes (tuned dark/light, `auto`, user theme files, palette shared for OSC queries); bundled JetBrains Mono; zoom (Cmd+=/-/0, script `action`); cursor style and blink; padding; `--focused`; startup 364 → ~200 ms (D10); `--bench-latency` (median 0.5 ms, max ≈ 1 frame).
+- In progress: the fonts agent's branch `worktree-agent-a72eb37d8d16eb752`, stopped before reporting. Its worktree may hold uncommitted work: review it, finish or redo family fallback to Menlo (`terminal::font`), 1-physical-pixel strokes and Retina snapping, zoom without a wrong-size frame, Powerline glyphs, and draw/frame timings.
+- Left for M2: live reload of theme files (watch `themes/`, D12 note); move `FONT_SIZES` into config; set workspace `rust-version` to iced's 1.88; re-measure all budgets on an idle machine; the M2 checkpoint (summary, budgets, ≤ 10 smoke tests; ask again about a native toolchain and tmux/htop/fzf).
+
 ## M2 Look and feel (human checkpoint)
 - [ ] Fonts with fallback (JetBrains Mono bundled, Menlo, Apple Color Emoji)
 - [ ] Auto light/dark themes, user theme files
