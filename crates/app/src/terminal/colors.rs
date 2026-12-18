@@ -11,21 +11,48 @@ const ANSI: [u32; 16] = [
     0x2b2d30, 0xe5676b, 0x8fbf7f, 0xe2c08d, 0x6ea8e0, 0xc392d8, 0x5fb8c2, 0xc9ccd3, // normal
     0x6f737a, 0xf28b8e, 0xa8d69b, 0xf0d3a6, 0x93beff, 0xd7aef0, 0x82d2db, 0xf0f2f5, // bright
 ];
+/// Alacritty's dim factor: dim text is drawn at about 2/3 brightness.
+const DIM: f32 = 0.66;
 
 /// The color to draw: what the program set with OSC 4/10/11/12 first, then the theme.
 pub fn resolve(color: ansi::Color, colors: &Colors) -> Color {
-    let rgb = match color {
+    to_color(match color {
         ansi::Color::Spec(rgb) => rgb,
-        ansi::Color::Indexed(i) => colors[i as usize].unwrap_or_else(|| indexed(i)),
-        ansi::Color::Named(name) => colors[name].unwrap_or_else(|| match name as usize {
-            i @ 0..16 => hex(ANSI[i]),
-            // DimBlack..DimWhite: the DIM flag does the dimming when drawing.
-            i @ 259..267 => hex(ANSI[i - 259]),
-            _ if name == NamedColor::Background => hex(BACKGROUND),
-            _ => hex(FOREGROUND),
-        }),
-    };
-    Color::from_rgb8(rgb.r, rgb.g, rgb.b)
+        ansi::Color::Indexed(i) => palette(i.into(), colors),
+        ansi::Color::Named(name) => palette(name as usize, colors),
+    })
+}
+
+/// A cell's text color. Dim works as in Alacritty: named colors and ANSI 0–15 take
+/// their dim variant (bright ones the normal color), anything else 2/3 brightness.
+pub fn foreground(color: ansi::Color, dim: bool, colors: &Colors) -> Color {
+    to_color(match color {
+        _ if !dim => return resolve(color, colors),
+        ansi::Color::Named(name) => palette(name.to_dim() as usize, colors),
+        ansi::Color::Indexed(i @ 0..8) => {
+            palette(NamedColor::DimBlack as usize + i as usize, colors)
+        }
+        ansi::Color::Indexed(i @ 8..16) => palette(i as usize - 8, colors),
+        ansi::Color::Indexed(i) => palette(i.into(), colors) * DIM,
+        ansi::Color::Spec(rgb) => rgb * DIM,
+    })
+}
+
+/// Entry `i` of the 269-color table, numbered like `NamedColor`: the color the program
+/// set, else the theme's.
+fn palette(i: usize, colors: &Colors) -> Rgb {
+    const FG: usize = NamedColor::Foreground as usize;
+    const DIM_FG: usize = NamedColor::DimForeground as usize;
+    colors[i].unwrap_or_else(|| match i {
+        0..256 => indexed(i as u8),
+        FG => hex(FOREGROUND),
+        257 => hex(BACKGROUND),
+        // DimBlack..=DimWhite and DimForeground: 2/3 of the color they dim, overrides included.
+        259..=266 => palette(i - 259, colors) * DIM,
+        DIM_FG => palette(FG, colors) * DIM,
+        // Cursor and BrightForeground follow the foreground, OSC 10 included.
+        _ => palette(FG, colors),
+    })
 }
 
 /// xterm's 256-color table: the palette, a 6×6×6 cube, then a 24-step gray ramp.
@@ -56,6 +83,10 @@ const fn hex(v: u32) -> Rgb {
     }
 }
 
+fn to_color(Rgb { r, g, b }: Rgb) -> Color {
+    Color::from_rgb8(r, g, b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,37 +96,98 @@ mod tests {
         [r, g, b]
     }
 
+    fn named(name: NamedColor, colors: &Colors) -> [u8; 3] {
+        rgb8(resolve(ansi::Color::Named(name), colors))
+    }
+
+    fn dim(color: ansi::Color, colors: &Colors) -> [u8; 3] {
+        rgb8(foreground(color, true, colors))
+    }
+
     #[test]
     fn truecolor_passes_through() {
         let c = ansi::Color::Spec(Rgb { r: 1, g: 2, b: 3 });
         assert_eq!(rgb8(resolve(c, &Colors::default())), [1, 2, 3]);
+        assert_eq!(rgb8(foreground(c, false, &Colors::default())), [1, 2, 3]);
     }
 
     #[test]
     fn indexed_follows_xterm() {
         let at = |i| rgb8(resolve(ansi::Color::Indexed(i), &Colors::default()));
         assert_eq!(at(1), [0xe5, 0x67, 0x6b]);
+        assert_eq!(at(9), [0xf2, 0x8b, 0x8e]);
         assert_eq!(at(16), [0, 0, 0]);
         assert_eq!(at(21), [0, 0, 255]);
+        assert_eq!(at(67), [95, 135, 175]);
         assert_eq!(at(196), [255, 0, 0]);
         assert_eq!(at(231), [255, 255, 255]);
         assert_eq!(at(232), [8, 8, 8]);
+        assert_eq!(at(244), [128, 128, 128]);
         assert_eq!(at(255), [238, 238, 238]);
     }
 
     #[test]
-    fn named_uses_theme_unless_the_program_overrides_it() {
-        let mut colors = Colors::default();
-        let bg = ansi::Color::Named(NamedColor::Background);
-        assert_eq!(rgb8(resolve(bg, &colors)), [0x1e, 0x1f, 0x22]);
-        let red = ansi::Color::Named(NamedColor::Red);
+    fn named_colors_match_their_indexes() {
+        let colors = Colors::default();
+        assert_eq!(named(NamedColor::Red, &colors), [0xe5, 0x67, 0x6b]);
+        assert_eq!(named(NamedColor::BrightWhite, &colors), [0xf0, 0xf2, 0xf5]);
+        assert_eq!(named(NamedColor::Foreground, &colors), [0xcd, 0xd0, 0xd6]);
+        assert_eq!(named(NamedColor::Background, &colors), [0x1e, 0x1f, 0x22]);
+        assert_eq!(named(NamedColor::Cursor, &colors), [0xcd, 0xd0, 0xd6]);
         assert_eq!(
-            rgb8(resolve(red, &colors)),
-            rgb8(resolve(ansi::Color::Indexed(1), &colors))
+            named(NamedColor::BrightForeground, &colors),
+            [0xcd, 0xd0, 0xd6]
         );
+        // 2/3 brightness, truncated like Alacritty's `Rgb * f32`.
+        assert_eq!(named(NamedColor::DimRed, &colors), [151, 67, 70]);
+        assert_eq!(named(NamedColor::DimForeground, &colors), [135, 137, 141]);
+    }
+
+    #[test]
+    fn dim_follows_alacritty() {
+        let colors = Colors::default();
+        let red = named(NamedColor::Red, &colors);
+        let dim_red = named(NamedColor::DimRed, &colors);
+        assert_eq!(dim(ansi::Color::Named(NamedColor::Red), &colors), dim_red);
+        assert_eq!(dim(ansi::Color::Indexed(1), &colors), dim_red);
+        // Dim bright colors are the normal ones.
+        assert_eq!(dim(ansi::Color::Named(NamedColor::BrightRed), &colors), red);
+        assert_eq!(dim(ansi::Color::Indexed(9), &colors), red);
+        assert_eq!(
+            dim(ansi::Color::Named(NamedColor::Foreground), &colors),
+            named(NamedColor::DimForeground, &colors)
+        );
+        // Everything else: 2/3 brightness.
+        assert_eq!(dim(ansi::Color::Indexed(196), &colors), [168, 0, 0]);
+        let spec = ansi::Color::Spec(Rgb {
+            r: 200,
+            g: 100,
+            b: 3,
+        });
+        assert_eq!(dim(spec, &colors), [132, 66, 1]);
+    }
+
+    #[test]
+    fn program_colors_override_the_theme() {
+        let mut colors = Colors::default();
         colors[NamedColor::Background] = Some(Rgb { r: 9, g: 9, b: 9 });
-        colors[1] = Some(Rgb { r: 7, g: 7, b: 7 });
-        assert_eq!(rgb8(resolve(bg, &colors)), [9, 9, 9]);
-        assert_eq!(rgb8(resolve(ansi::Color::Indexed(1), &colors)), [7, 7, 7]);
+        colors[NamedColor::Foreground] = Some(Rgb {
+            r: 30,
+            g: 60,
+            b: 90,
+        });
+        colors[1] = Some(Rgb { r: 3, g: 6, b: 9 });
+        colors[100] = Some(Rgb { r: 7, g: 7, b: 7 });
+        assert_eq!(named(NamedColor::Background, &colors), [9, 9, 9]);
+        assert_eq!(rgb8(resolve(ansi::Color::Indexed(1), &colors)), [3, 6, 9]);
+        assert_eq!(named(NamedColor::Red, &colors), [3, 6, 9]);
+        assert_eq!(rgb8(resolve(ansi::Color::Indexed(100), &colors)), [7, 7, 7]);
+        // Colors derived from the foreground and red follow their overrides.
+        assert_eq!(named(NamedColor::Cursor, &colors), [30, 60, 90]);
+        assert_eq!(named(NamedColor::BrightForeground, &colors), [30, 60, 90]);
+        assert_eq!(named(NamedColor::DimForeground, &colors), [19, 39, 59]);
+        assert_eq!(named(NamedColor::DimRed, &colors), [1, 3, 5]);
+        colors[NamedColor::Cursor] = Some(Rgb { r: 1, g: 2, b: 3 });
+        assert_eq!(named(NamedColor::Cursor, &colors), [1, 2, 3]);
     }
 }
