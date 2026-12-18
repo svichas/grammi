@@ -4,6 +4,7 @@
 mod colors;
 mod input;
 mod keys;
+mod mouse_report;
 mod render;
 
 use iced::advanced::layout::{self, Layout};
@@ -14,8 +15,9 @@ use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, mouse, wind
 use myterm_core::{PaneSize, Snapshot};
 
 pub use colors::resolve as color;
+pub use keys::{alternate_scroll, encode_named};
 
-use crate::Message;
+use crate::{Message, Settings};
 
 pub struct View<'a> {
     snapshot: &'a Snapshot,
@@ -25,15 +27,23 @@ pub struct View<'a> {
     scale: f32,
     /// The window has keyboard focus.
     focused: bool,
+    settings: Settings,
 }
 
 impl<'a> View<'a> {
-    pub fn new(snapshot: &'a Snapshot, size: PaneSize, scale: f32, focused: bool) -> Self {
+    pub fn new(
+        snapshot: &'a Snapshot,
+        size: PaneSize,
+        scale: f32,
+        focused: bool,
+        settings: Settings,
+    ) -> Self {
         Self {
             snapshot,
             size,
             scale,
             focused,
+            settings,
         }
     }
 }
@@ -90,12 +100,24 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
         input::update(
             &mut state.input,
             self.snapshot,
+            self.settings,
             event,
             layout,
             cursor,
             cell,
             shell,
         );
+    }
+
+    fn mouse_interaction(
+        &self,
+        _tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+        _renderer: &Renderer,
+    ) -> mouse::Interaction {
+        input::mouse_interaction(self.snapshot, layout, cursor)
     }
 
     fn draw(
