@@ -13,4 +13,9 @@ libc.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+criterion = { version = "0.7", default-features = false }
 insta.workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false
