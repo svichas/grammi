@@ -1,0 +1,9 @@
+---
+source: crates/core/tests/golden.rs
+expression: "shapes.join(\"\\n\")"
+---
+"\u{1b}[2 q": Some(Block)
+"\u{1b}[4 q": Some(Underline)
+"\u{1b}[6 q": Some(Beam)
+"\u{1b}[0 q": Some(Block)
+"\u{1b}[?25l": None

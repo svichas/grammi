@@ -1,0 +1,32 @@
+---
+source: crates/core/tests/golden.rs
+expression: out
+---
+-- 10x3
+|$ ls
+|0123456789
+|abcde
+cursor: Some(SnapshotCursor { row: 2, col: 5, shape: Block })
+1:9..10 Flags(WRAPLINE)
+
+-- 20x3
+|$ ls
+|0123456789abcde
+|
+cursor: Some(SnapshotCursor { row: 1, col: 15, shape: Block })
+
+-- 4x3
+|89ab
+|cde
+|
+cursor: Some(SnapshotCursor { row: 1, col: 3, shape: Block })
+history: 3, offset: 0
+0:3..4 Flags(WRAPLINE)
+
+-- 10x3
+|0123456789
+|abcde
+|
+cursor: Some(SnapshotCursor { row: 1, col: 5, shape: Block })
+history: 1, offset: 0
+0:9..10 Flags(WRAPLINE)

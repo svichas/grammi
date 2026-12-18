@@ -5,23 +5,25 @@ use std::time::Duration;
 
 use myterm_core::alacritty_terminal::grid::Scroll;
 use myterm_core::alacritty_terminal::term::cell::Cell;
-use myterm_core::alacritty_terminal::term::color::Colors;
+use myterm_core::alacritty_terminal::term::color::{COUNT, Colors};
 use myterm_core::alacritty_terminal::vte::ansi::{NamedColor, Rgb};
 use myterm_core::{PaneSize, Snapshot, Terminal};
 
-fn terminal(cols: u16, rows: u16) -> Terminal {
-    Terminal::new(
-        PaneSize {
-            cols,
-            rows,
-            cell_width: 8,
-            cell_height: 16,
-        },
-        100,
-    )
+fn size(cols: u16, rows: u16) -> PaneSize {
+    PaneSize {
+        cols,
+        rows,
+        cell_width: 8,
+        cell_height: 16,
+    }
 }
 
-/// Screen text, cursor, runs of non-default cell attributes, then events and replies.
+fn terminal(cols: u16, rows: u16) -> Terminal {
+    Terminal::new(size(cols, rows), 100)
+}
+
+/// Screen text, cursor, scrollback, colors set by the program, runs of non-default cell
+/// attributes, zero-width marks, then events and replies. Empty sections are left out.
 fn report(term: &mut Terminal) -> String {
     let mut snapshot = Snapshot::default();
     term.update_snapshot(&mut snapshot);
@@ -30,6 +32,16 @@ fn report(term: &mut Terminal) -> String {
         writeln!(out, "|{line}").unwrap();
     }
     writeln!(out, "cursor: {:?}", snapshot.cursor).unwrap();
+    if snapshot.history_size > 0 {
+        let (history, offset) = (snapshot.history_size, snapshot.display_offset);
+        writeln!(out, "history: {history}, offset: {offset}").unwrap();
+    }
+    let colors: Vec<String> = (0..COUNT)
+        .filter_map(|i| snapshot.colors[i].map(|rgb| format!("{i}={rgb}")))
+        .collect();
+    if !colors.is_empty() {
+        writeln!(out, "colors: {}", colors.join(" ")).unwrap();
+    }
     let plain = Cell::default();
     let style = |cell: &Cell| (cell.fg, cell.bg, cell.flags);
     for (row, cells) in snapshot.rows.iter().enumerate() {
@@ -51,6 +63,11 @@ fn report(term: &mut Terminal) -> String {
             }
             col += run.len();
         }
+        for (col, cell) in cells.iter().enumerate() {
+            if let Some(marks) = cell.zerowidth() {
+                writeln!(out, "{row}:{col} zerowidth={marks:?}").unwrap();
+            }
+        }
     }
     let events = term.drain_events();
     if !events.is_empty() {
@@ -61,6 +78,11 @@ fn report(term: &mut Terminal) -> String {
         writeln!(out, "replies: {:?}", String::from_utf8_lossy(&replies)).unwrap();
     }
     out
+}
+
+/// `report` under a `-- label` line, for tests with several steps.
+fn section(label: &str, term: &mut Terminal) -> String {
+    format!("-- {label}\n{}\n", report(term))
 }
 
 fn golden(cols: u16, rows: u16, bytes: &[u8]) -> String {
@@ -218,4 +240,136 @@ fn snapshot_follows_the_scrolled_viewport() {
         snapshot.cursor, None,
         "the cursor's row (l4) is below the view"
     );
+}
+
+#[test]
+fn resize_reflows_wrapped_lines() {
+    let mut term = terminal(10, 3);
+    term.feed(b"$ ls\r\n0123456789abcde");
+    let mut out = String::new();
+    // At 4 columns the wrapped line needs more rows than the screen has, so its top part
+    // goes to scrollback; widening again pulls it back.
+    for (cols, rows) in [(10, 3), (20, 3), (4, 3), (10, 3)] {
+        term.resize(size(cols, rows));
+        out += &section(&format!("{cols}x{rows}"), &mut term);
+    }
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn scrollback_grows_scrolls_and_is_capped() {
+    let mut term = Terminal::new(size(10, 2), 3);
+    let mut out = String::new();
+    term.feed(b"l0\r\nl1\r\nl2\r\nl3");
+    out += &section("4 lines on 2 rows", &mut term);
+    term.term_mut().scroll_display(Scroll::Delta(1));
+    out += &section("scrolled up 1", &mut term);
+    term.feed(b"\r\nl4");
+    out += &section("output while scrolled up keeps the view", &mut term);
+    term.term_mut().scroll_display(Scroll::Delta(100));
+    out += &section("past the top: stops at the oldest line", &mut term);
+    term.term_mut().scroll_display(Scroll::Bottom);
+    term.feed(b"\r\nl5\r\nl6\r\nl7\r\nl8\r\nl9");
+    out += &section("history capped at 3 lines", &mut term);
+    term.term_mut().scroll_display(Scroll::Top);
+    out += &section("top of the capped history", &mut term);
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn alternate_screen_adds_no_scrollback() {
+    let mut term = terminal(10, 2);
+    let mut out = String::new();
+    term.feed(b"p0\r\np1\r\np2");
+    out += &section("primary", &mut term);
+    term.feed(b"\x1b[?1049ha0\r\na1\r\na2\r\na3");
+    out += &section("alternate, 4 lines on 2 rows", &mut term);
+    term.feed(b"\x1b[?1049l");
+    out += &section("primary again", &mut term);
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn decscusr_sets_the_cursor_shape() {
+    let mut term = terminal(4, 1);
+    let mut snapshot = Snapshot::default();
+    let shapes: Vec<String> = ["\x1b[2 q", "\x1b[4 q", "\x1b[6 q", "\x1b[0 q", "\x1b[?25l"]
+        .into_iter()
+        .map(|seq| {
+            term.feed(seq.as_bytes());
+            term.update_snapshot(&mut snapshot);
+            format!("{seq:?}: {:?}", snapshot.cursor.map(|cursor| cursor.shape))
+        })
+        .collect();
+    insta::assert_snapshot!(shapes.join("\n"));
+}
+
+#[test]
+fn wide_char_at_line_end_wraps_after_a_leading_spacer() {
+    let mut term = terminal(5, 2);
+    let mut out = String::new();
+    term.feed("abcd中!".as_bytes());
+    out += &section("5 columns", &mut term);
+    term.resize(size(8, 2));
+    out += &section("widened to 8 columns", &mut term);
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn combining_marks_join_the_cell_before() {
+    // After a narrow char, after a wide char (not its spacer), and in the last column.
+    insta::assert_snapshot!(golden(6, 2, "e\u{301}中\u{301}abe\u{301}".as_bytes()));
+}
+
+#[test]
+fn osc_colors_reach_the_snapshot() {
+    let mut term = terminal(10, 1);
+    let mut theme = Colors::default();
+    theme[NamedColor::Background] = Some(Rgb {
+        r: 0x12,
+        g: 0x34,
+        b: 0x56,
+    });
+    term.set_palette(theme);
+    let mut out = String::new();
+    term.feed(b"\x1b]4;1;rgb:ff/00/00\x07\x1b]10;rgb:aa/bb/cc\x07\x1b]11;#010203\x07");
+    out += &section("OSC 4 (color 1), 10 (fg) and 11 (bg) set", &mut term);
+    term.feed(b"\x1b]111\x07\x1b]11;?\x07");
+    out += &section("OSC 111 resets bg: the query gets the theme's", &mut term);
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn scrolling_the_display_damages_every_row() {
+    let mut term = terminal(10, 3);
+    let mut snapshot = Snapshot::default();
+    term.feed(b"l0\r\nl1\r\nl2\r\nl3\r\nl4");
+    term.update_snapshot(&mut snapshot);
+    for (scroll, top) in [(Scroll::Delta(1), "l1"), (Scroll::Bottom, "l2")] {
+        term.term_mut().scroll_display(scroll);
+        term.update_snapshot(&mut snapshot);
+        assert_eq!(snapshot.damaged_rows, [0, 1, 2]);
+        assert_eq!(row_text(&snapshot.rows[0]), top);
+    }
+    // Already at the bottom: nothing moves, and only the cursor's row is damaged.
+    term.term_mut().scroll_display(Scroll::Delta(-1));
+    term.update_snapshot(&mut snapshot);
+    assert_eq!(snapshot.damaged_rows, [2]);
+}
+
+#[test]
+#[ignore = "core bug: with the view scrolled back, a scroll region that starts below the top \
+            moves display_offset past the history (alacritty_terminal 0.26 Grid::scroll_up), \
+            and update_snapshot panics"]
+fn scroll_region_below_the_top_leaves_a_scrolled_back_view() {
+    let mut term = terminal(10, 3);
+    term.feed(b"l0\r\nl1\r\nl2\r\nl3\r\nl4");
+    term.term_mut().scroll_display(Scroll::Delta(1));
+    // Row 1 pinned, rows 2-3 scroll by 5 lines. Nothing enters the history, so the view stays.
+    term.feed(b"\x1b[2;3r\x1b[3;1H\n\n\n\n\n");
+    let mut snapshot = Snapshot::default();
+    term.update_snapshot(&mut snapshot);
+    assert_eq!((snapshot.display_offset, snapshot.history_size), (1, 2));
+    let rows: Vec<String> = snapshot.rows.iter().map(|cells| row_text(cells)).collect();
+    assert_eq!(rows, ["l1", "l2", ""]);
 }
