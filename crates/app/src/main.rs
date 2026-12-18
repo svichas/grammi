@@ -3,8 +3,10 @@
 //! Debug flags: `--bench-startup` exits once the first frame with shell output
 //! is drawn; `--screenshot <path> [--script <file>]` types the script, waits for
 //! the output to settle, saves a PNG of the window and exits; `--focused` draws as
-//! if the window had keyboard focus, without taking it.
+//! if the window had keyboard focus, without taking it; `--bench-latency` reports
+//! keypress-to-frame latency (see `bench`).
 
+mod bench;
 mod config;
 mod script;
 mod terminal;
@@ -79,6 +81,7 @@ fn main() -> iced::Result {
 #[derive(Clone, Default)]
 struct Args {
     bench_startup: bool,
+    bench_latency: bool,
     screenshot: Option<PathBuf>,
     script: Vec<script::Step>,
     /// Draw as if focused: scripted windows open in the background.
@@ -90,6 +93,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--bench-startup" => parsed.bench_startup = true,
+            "--bench-latency" => parsed.bench_latency = true,
             "--focused" => parsed.focused = true,
             "--screenshot" => {
                 parsed.screenshot = Some(args.next().ok_or("--screenshot needs a path")?.into())
@@ -150,8 +154,10 @@ struct App {
     title: String,
     /// The window has keyboard focus.
     focused: bool,
-    /// `--bench-startup`: shell output reached the snapshot, so the next frame ends the run.
+    /// For the benchmarks: the shell's first output reached the snapshot.
     has_output: bool,
+    /// `--bench-latency` state.
+    latency: Option<bench::Latency>,
 }
 
 enum Message {
@@ -175,14 +181,19 @@ enum Message {
     SystemTheme(Mode),
     /// `--script` typed everything and the output settled.
     ScriptDone,
-    Frame,
+    /// A frame started at this time (benchmarks only).
+    Frame(std::time::Instant),
+    /// Time to type the next `--bench-latency` key.
+    Probe,
 }
 
 impl App {
     fn new(args: Args) -> (Self, Task<Message>) {
         let config_path = config::path();
         let loaded = config::load(&config_path);
+        let latency = args.bench_latency.then(bench::Latency::default);
         let mut app = App {
+            latency,
             args,
             settings: Settings::default(),
             look: look(&Config::default(), 0.0),
@@ -259,7 +270,10 @@ impl App {
                     return Task::none();
                 };
                 pane.update_snapshot(&mut self.snapshot);
-                if self.args.bench_startup && !self.has_output {
+                if let Some(latency) = &mut self.latency {
+                    latency.output(self.snapshot.cursor.map(|cursor| cursor.col));
+                }
+                if !self.has_output {
                     // shortcut: first output, not first prompt; switch to OSC 133 in M5
                     self.has_output = self.snapshot.rows.iter().flatten().any(|c| c.c != ' ');
                 }
@@ -325,7 +339,23 @@ impl App {
                 }
             }
             // The first prompt is on screen: stop the clock without timing the teardown.
-            Message::Frame => std::process::exit(0),
+            Message::Frame(_) if self.args.bench_startup => std::process::exit(0),
+            Message::Frame(at) => {
+                if let Some(report) = self.latency.as_mut().and_then(|l| l.frame(at)) {
+                    println!("{report}");
+                    std::process::exit(0);
+                }
+            }
+            Message::Probe => {
+                let col = self.snapshot.cursor.map(|cursor| cursor.col);
+                if self
+                    .latency
+                    .as_mut()
+                    .is_some_and(|latency| latency.probe(col))
+                {
+                    self.write(b"x".to_vec());
+                }
+            }
         }
         Task::none()
     }
@@ -437,8 +467,12 @@ impl App {
         if self.focused && self.snapshot.cursor.is_some_and(|cursor| cursor.blinking) {
             subscriptions.push(Subscription::run(blink));
         }
-        if self.has_output {
-            subscriptions.push(window::frames().map(|_| Message::Frame));
+        let waiting = self.latency.as_ref().is_some_and(bench::Latency::waiting);
+        if self.has_output && (self.args.bench_startup || waiting) {
+            subscriptions.push(window::frames().map(Message::Frame));
+        }
+        if self.has_output && self.latency.is_some() {
+            subscriptions.push(Subscription::run(probes));
         }
         Subscription::batch(subscriptions)
     }
@@ -515,12 +549,20 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
     modifiers.command().then_some(Message::Action(action))
 }
 
-/// Ticks every [`BLINK`] while subscribed. The thread ends at the first tick after.
 fn blink() -> impl Stream<Item = Message> {
+    ticks(|| Message::Blink, BLINK)
+}
+
+fn probes() -> impl Stream<Item = Message> {
+    ticks(|| Message::Probe, Duration::from_millis(100))
+}
+
+/// `message()` every `period` while subscribed. The thread ends at the first tick after.
+fn ticks(message: fn() -> Message, period: Duration) -> impl Stream<Item = Message> {
     let (tx, rx) = mpsc::unbounded();
     std::thread::spawn(move || {
-        while tx.unbounded_send(Message::Blink).is_ok() {
-            std::thread::sleep(BLINK);
+        while tx.unbounded_send(message()).is_ok() {
+            std::thread::sleep(period);
         }
     });
     rx
