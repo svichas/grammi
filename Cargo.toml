@@ -20,6 +20,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 insta = "1"
 serde = { version = "1", features = ["derive"] }
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+# Not 9: its FSEvents thread wakes every 0.5 s to check for shutdown; 8 sleeps until an event.
+notify = "8.2"
 
 [profile.release]
 lto = true
