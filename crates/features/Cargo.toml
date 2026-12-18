@@ -1,0 +1,10 @@
+[package]
+name = "myterm-features"
+description = "Command index, history import, fuzzy search, snippets and SSH hosts for myterm."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+myterm-core.workspace = true

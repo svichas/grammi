@@ -1,0 +1,16 @@
+[package]
+name = "myterm-core"
+description = "PTY, reader loop, OSC scanner and terminal state for myterm. No UI dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+alacritty_terminal.workspace = true
+crossbeam-channel.workspace = true
+libc.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+insta.workspace = true

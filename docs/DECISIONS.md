@@ -1,0 +1,24 @@
+# Decisions
+
+Newest last. Each entry: what, why, and what it replaces from the brief, if anything.
+
+## D1. Package names differ from directory names (2026-12-18)
+Directories follow the brief (`crates/core`, `crates/features`, `crates/app`). Packages are `myterm-core`, `myterm-features` and `myterm`, because a crate named `core` would shadow Rust's built-in `core`.
+
+## D2. Toolchain is x86_64 under Rosetta, for now (2026-12-18)
+The Mac is Apple Silicon, but the installed Rust (Homebrew 1.99.0, `/usr/local`) is an x86_64 build, so binaries are x86_64 and run under Rosetta. That breaks "built natively" (BRIEF §2) and skews the §3 budgets. The code doesn't depend on the architecture. Work goes on with this toolchain; budgets are measured once a native `aarch64-apple-darwin` toolchain (rustup) is installed. Brew bottles failed to install here, so `cargo-deny` and `hyperfine` were built with `cargo install` into `~/.cargo/bin`; `scripts/check.sh` puts that on `PATH`.
+
+## D3. Extra permissive licenses allowed (2026-12-18)
+Besides the brief's list, `deny.toml` allows `Unicode-3.0` (ICU4X data crates and `unicode-ident`, pulled in by iced's text stack), `CC0-1.0` (`hexf-parse`, via `naga`) and `Apache-2.0 WITH LLVM-exception` (`rustix`). All three are permissive.
+
+## D4. Core reports events through one callback per pane (2026-12-18)
+The brief has the reader thread send OSC events to `features` over a channel. Instead, every pane event (shell markers included) goes to the pane's `EventSink` callback, and the app forwards `PaneEvent::Shell` to `CommandIndex::ingest`, which queues it on its own thread. This keeps `core` independent of `features`, gives the UI the same events (titles, cwd, prompt marks), and still never blocks the reader.
+
+## D5. `core` exposes a PTY-less `Terminal` (2026-12-18)
+`Terminal` (parser + `alacritty_terminal::Term` + OSC scanner) is public so golden tests and `criterion` benches can feed recorded bytes without a PTY. `Pane` is a PTY plus threads around an `Arc<FairMutex<Terminal>>`.
+
+## D6. Snapshot uses `alacritty_terminal` types (2026-12-18)
+`core` re-exports `alacritty_terminal`, and `Snapshot` holds its `Cell`, `Colors`, `TermMode` and `SelectionRange` instead of our own copies. The app needs those types anyway, and there is no conversion cost.
+
+## D7. iced feature set (2026-12-18)
+`iced` 0.14 with `wgpu`, `thread-pool`, `crisp`, `web-colors`, `advanced`, `canvas`; no `tiny-skia` (Metal is always there on macOS 13+), no X11/Wayland.

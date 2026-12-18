@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/features", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+myterm-core = { path = "crates/core" }
+myterm-features = { path = "crates/features" }
+alacritty_terminal = "0.26"
+iced = { version = "0.14", default-features = false, features = ["wgpu", "thread-pool", "crisp", "web-colors", "advanced", "canvas"] }
+crossbeam-channel = "0.5"
+libc = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+insta = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+strip = true
+panic = "abort"
