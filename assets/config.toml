@@ -1,28 +1,32 @@
-# myterm settings. Saved changes apply right away. Every key is optional: delete
-# one to get its default back.
+# myterm settings. Saved changes apply right away; if a save has a mistake, a red
+# bar at the bottom of the window says where, until the next good save. Every key
+# is optional: delete one to get its default back.
 
 [font]
-family = "JetBrains Mono"
-size = 14
-line_height = 1.2
+family = "JetBrains Mono"   # any installed monospaced font; this one comes with myterm
+size = 14                   # points, 6 to 72; Cmd+= and Cmd+- zoom, Cmd+0 resets
+line_height = 1.2           # times the font size, 0.8 to 3.0
 
 [theme]
-name = "auto"            # follows macOS light/dark
+# "auto" follows macOS light and dark mode; "dark" and "light" are built in.
+# Any other name loads themes/<name>.toml from the folder this file is in.
+name = "auto"
 
 [window]
-padding = 12
-dim_inactive_panes = true
+padding = 12                # points around the text, 0 to 200
+dim_inactive_panes = true   # with split panes, dim the ones you are not typing in
 
 [cursor]
-style = "block"          # block | bar | underline
-blink = false
+style = "block"             # block | bar | underline; programs can change it
+blink = false               # programs can still turn blinking on or off
 
 [terminal]
-scrollback_lines = 10000
-option_as_meta = "left"  # none | left | right | both
-copy_on_select = false
-confirm_multiline_paste = true
+scrollback_lines = 10000    # lines kept above the screen, up to 100000
+option_as_meta = "left"     # Option keys that send Esc+key: none | left | right | both
+copy_on_select = false      # copy text as soon as it is selected
+confirm_multiline_paste = true  # ask before pasting more than one line
 
 [shell]
-program = "/bin/zsh"
-integration = true
+# Used when a shell starts; the running one keeps going.
+program = "/bin/zsh"        # started as a login shell
+integration = true          # zsh hooks for prompt marks and the current folder
