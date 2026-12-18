@@ -1,6 +1,6 @@
 # Progress
 
-Read BRIEF.md first. This file says where work stands so a new session can pick up. Budgets table at the bottom.
+Read BRIEF.md first. This file says where work stands so a new session can pick up. Budgets table at the bottom. All numbers so far are x86_64 under Rosetta (DECISIONS D2).
 
 ## Phase 0: setup
 - [x] Toolchain checked (see DECISIONS D2: x86_64 Rust under Rosetta until a native toolchain is installed)
@@ -15,13 +15,17 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 - [x] Window opens, zsh runs, typing `ls` shows output (verified by scripted screenshot, 2026-12-18)
 
 ## M1 Correct terminal
-- [ ] 16 / 256 / truecolor; bold, italic, dim, underline (incl. curly), strikethrough, inverse
-- [ ] Cursor; resize with reflow; scrollback with trackpad scrolling; alternate screen
-- [ ] vim, htop, less, tmux, fzf, `git log` render and behave
-- [ ] Emoji and CJK widths
-- [ ] Option-as-Meta setting
-- [ ] Idle CPU ~0%; `--bench-startup`; `--screenshot <path> --script <file>`
-- [ ] Budgets measured
+- [x] 16 / 256 / truecolor; bold, italic, dim, underline (single, double, curly, dotted, dashed, colored), strikethrough, inverse, hidden
+- [x] Cursor shapes (block, beam, underline, hollow when unfocused); resize with reflow; scrollback with trackpad scrolling; alternate screen
+- [x] Box drawing and block elements drawn as rectangles (no gaps at line height 1.2)
+- [x] Keys: xterm encoding, F1–F12, keypad mode, modifiers; mouse reporting (SGR/UTF-8/X10); focus reports; alternate scroll
+- [x] vim, less, `git log`, `top` render and behave (scripted screenshots, 2026-12-18)
+- [ ] tmux, htop, fzf: not installed on this machine, still to verify
+- [x] Emoji and CJK widths (2 cells, centered, never shift the grid)
+- [x] Option-as-Meta setting (default left Option; config wiring in M2)
+- [x] Idle CPU ~0%; `--bench-startup`; `--screenshot <path> --script <file>` (+ `scroll` and `key` directives)
+- [x] Budgets measured (below); startup over budget, profiling scheduled for M2
+- [x] Fixed an `alacritty_terminal` crash with a scroll region while scrolled back (DECISIONS D8)
 
 ## M2 Look and feel (human checkpoint)
 - [ ] Fonts with fallback (JetBrains Mono bundled, Menlo, Apple Color Emoji)
@@ -62,9 +66,9 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 
 | Metric | Target | Latest |
 |---|---|---|
-| Launch to first prompt (warm) | ≤ 150 ms | M0, indicative: 306 ms to first shell output (x86_64 under Rosetta; the user's own `zsh -l -i` takes 3.1 s, so M1 measures against a clean shell config) |
-| Idle memory, 1 tab | ≤ 80 MB RSS | M0, indicative: 56 MB RSS, 41 MB footprint (x86_64) |
-| Each extra tab | ≤ 10 MB | not measured |
-| Idle CPU | ~0% | M0: 0.0%, 0 idle wakeups |
-| Keypress to pixels | ≤ 1 frame | not measured |
-| `cat` 100 MB file | responsive, ≤ 2× Alacritty | not measured |
+| Launch to first prompt (warm) | ≤ 150 ms | M1: mean 364 ms, min 302 ms (`scripts/bench-startup.sh`, empty zsh config). Over budget. Clean `zsh -l -i` alone is 50 ms, the system-font scan 15 ms; the other ~250 ms are not profiled yet |
+| Idle memory, 1 tab | ≤ 80 MB RSS | M1: 54 MB RSS, 41 MB footprint (`scripts/bench-memory.sh`) |
+| Each extra tab | ≤ 10 MB | needs tabs (M4) |
+| Idle CPU | ~0% | M1: 0.0% |
+| Keypress to pixels | ≤ 1 frame | not measured yet |
+| `cat` 100 MB file | responsive, ≤ 2× Alacritty | M1: 103 MB/s end to end, peak 83 MB RSS (`scripts/bench-throughput.sh`); parser alone 113–148 MB/s (criterion). Alacritty not installed, so no ratio yet |

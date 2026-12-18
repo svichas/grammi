@@ -20,3 +20,6 @@ All configurable (config format lands in M2).
 | Copy last command's output | Cmd+Shift+C |
 | Font bigger / smaller / reset | Cmd+= / Cmd+- / Cmd+0 |
 | Open config | Cmd+, |
+| Scroll back / forward a page | Shift+PageUp / Shift+PageDown |
+
+Left Option acts as Meta (sends Esc + key) by default; right Option types macOS characters. Setting: `terminal.option_as_meta` (`none`, `left`, `right`, `both`).
