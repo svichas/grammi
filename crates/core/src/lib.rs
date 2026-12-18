@@ -149,6 +149,9 @@ pub enum ShellEvent {
 }
 
 /// Called on a pane's reader thread for every [`PaneEvent`]. Must not block.
+///
+/// Events can still arrive after the [`Pane`] is dropped (a last `Exited`, maybe a
+/// `Wakeup`); ignore events for panes you have removed.
 pub type EventSink = Arc<dyn Fn(PaneEvent) + Send + Sync>;
 
 /// Copy of the visible screen, owned by the UI and updated in place.
@@ -460,7 +463,8 @@ impl Pane {
         let _ = self.input.send(bytes.into());
     }
 
-    /// Resize the grid (with reflow) and the PTY.
+    /// Resize the grid (with reflow) and the PTY. Sends no [`PaneEvent::Wakeup`]:
+    /// call [`Pane::update_snapshot`] afterwards.
     pub fn resize(&self, size: PaneSize) {
         self.terminal.lock().resize(size);
         pty::resize(&self.master, size);

@@ -10,7 +10,7 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 - [x] `scripts/check.sh` and `deny.toml`
 
 ## M0 Skeleton (human checkpoint)
-- [ ] core: PTY spawn (`zsh -l`), reader + writer threads, `Terminal`, snapshot, golden test harness
+- [x] core: PTY spawn (`zsh -l`), reader + writer threads, `Terminal`, snapshot, golden test harness (12 golden + 4 PTY tests)
 - [ ] app: iced window (merged title bar), terminal widget, keyboard input, resize, wake-up subscription
 - [ ] Window opens, zsh runs, typing `ls` shows output
 
