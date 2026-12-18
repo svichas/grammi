@@ -358,9 +358,6 @@ fn scrolling_the_display_damages_every_row() {
 }
 
 #[test]
-#[ignore = "core bug: with the view scrolled back, a scroll region that starts below the top \
-            moves display_offset past the history (alacritty_terminal 0.26 Grid::scroll_up), \
-            and update_snapshot panics"]
 fn scroll_region_below_the_top_leaves_a_scrolled_back_view() {
     let mut term = terminal(10, 3);
     term.feed(b"l0\r\nl1\r\nl2\r\nl3\r\nl4");

@@ -22,3 +22,6 @@ The brief has the reader thread send OSC events to `features` over a channel. In
 
 ## D7. iced feature set (2026-12-18)
 `iced` 0.14 with `wgpu`, `thread-pool`, `crisp`, `web-colors`, `advanced`, `canvas`; no `tiny-skia` (Metal is always there on macOS 13+), no X11/Wayland.
+
+## D8. Guard against an `alacritty_terminal` scrolled-view bug (2026-12-18)
+In `alacritty_terminal` 0.26, `Grid::scroll_up` adds to `display_offset` for every scroll of a region that starts below the top (DECSTBM), even though nothing enters the history. With the user scrolled back, the view drifts, and once the offset passes the history, indexing goes out of bounds. That crashes the app (`panic = "abort"`). `Terminal::feed` now keeps a scrolled-back view where it was, moving it only by the history that was actually added, and never past the history. When the history is already full the drift can't be told apart from real scrolls, so only the bounds are kept there (and alacritty's own cap already holds them). Regression test: `scroll_region_below_the_top_leaves_a_scrolled_back_view`. Remove the guard once upstream moves the offset only for regions that start at the top.

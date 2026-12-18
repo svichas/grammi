@@ -22,7 +22,7 @@ use std::time::Instant;
 
 pub use alacritty_terminal;
 use alacritty_terminal::event::{Event, WindowSize};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::Line;
 use alacritty_terminal::selection::SelectionRange;
 use alacritty_terminal::sync::FairMutex;
@@ -195,6 +195,7 @@ pub struct Terminal {
     replies: Receiver<Event>,
     size: PaneSize,
     palette: Colors,
+    scrollback_lines: usize,
 }
 
 impl Terminal {
@@ -218,11 +219,14 @@ impl Terminal {
             replies,
             size,
             palette: Colors::default(),
+            scrollback_lines,
         }
     }
 
     /// Parse program output.
     pub fn feed(&mut self, bytes: &[u8]) {
+        let grid = self.term.grid();
+        let (offset, history) = (grid.display_offset(), grid.history_size());
         // shortcut: a synchronized update (mode 2026) that never ends shows with the next output
         // after its 150 ms timeout, not at it; poll the PTY with that deadline if that ever shows.
         let sync_end = self.parser.sync_timeout().sync_timeout();
@@ -231,6 +235,28 @@ impl Terminal {
         }
         // shortcut: OSC 133/7 are not scanned yet, so ShellEvent is never sent; lands in M5
         self.parser.advance(&mut self.term, bytes);
+        if offset != 0 {
+            self.keep_scrolled_view(offset, history);
+        }
+    }
+
+    /// alacritty_terminal 0.26 moves a scrolled-back view on every scroll of a region that
+    /// starts below the top, though nothing enters the history, and indexes out of bounds
+    /// once the view passes the history. Keep the view on the same lines instead.
+    fn keep_scrolled_view(&mut self, offset: usize, history: usize) {
+        let grid = self.term.grid();
+        let (now, lines) = (grid.display_offset() as i32, grid.history_size());
+        // shortcut: once the history is full, real scrolls also move the offset without growing
+        // it, so only the bounds are kept; fix upstream (move the offset only for top regions).
+        let kept = if history < self.scrollback_lines {
+            offset + lines.saturating_sub(history)
+        } else {
+            now as usize
+        };
+        let delta = kept.min(lines) as i32 - now;
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
     }
 
     /// Take the events produced since the last call, in order. Never yields
