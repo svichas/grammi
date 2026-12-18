@@ -10,8 +10,8 @@
 //! item per stretch of cells with the same color and font, laid out by the
 //! monospace font whose advance is the cell width. Any other glyph is centered on
 //! its own cells, so a fallback font (emoji, CJK) never shifts what follows.
-//! Box-drawing and block characters are rectangles that fill the cell, so lines
-//! join across rows, where font glyphs would leave gaps at line height 1.2.
+//! Box-drawing, block and Powerline arrow characters are rectangles that fill the cell,
+//! so they join across rows, where font glyphs would leave gaps at line height 1.2.
 
 use std::f32::consts::TAU;
 use std::time::Instant;
@@ -22,17 +22,28 @@ use iced::alignment::Vertical;
 use iced::font::{Style, Weight};
 use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, border};
 use myterm_core::Snapshot;
+use myterm_core::alacritty_terminal::index::{Column, Point as GridPoint};
 use myterm_core::alacritty_terminal::term::cell::{Cell, Flags};
+use myterm_core::alacritty_terminal::term::viewport_to_point;
 use myterm_core::alacritty_terminal::vte::ansi::{self, CursorShape, NamedColor};
+
+use super::link;
 
 use super::{Look, colors};
 
-/// One cell in logical pixels, measured from the font.
-pub fn measure_cell(look: &Look) -> Size {
-    <Renderer as text::Renderer>::Paragraph::with_text(text("m", look.font, look)).min_bounds()
+/// One cell in logical pixels, measured from the font. The height is rounded to whole
+/// physical pixels so every row looks the same; the width stays the font's advance,
+/// which ASCII runs rely on.
+pub fn measure_cell(look: &Look, scale: f32) -> Size {
+    let m = <Renderer as text::Renderer>::Paragraph::with_text(text("m", look.font, look));
+    let size = m.min_bounds();
+    Size::new(size.width, snap(size.height, scale).max(1.0 / scale))
 }
 
 /// Draw `snapshot` into `bounds`, one `cell` per grid cell. `focused`: the window has focus.
+/// `scale`: physical pixels per logical one. Cell edges and lines land on whole physical
+/// pixels, so they are sharp and neighbors share edges without seams.
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     renderer: &mut Renderer,
     bounds: Rectangle,
@@ -40,12 +51,18 @@ pub fn draw(
     snapshot: &Snapshot,
     focused: bool,
     look: &Look,
+    scale: f32,
+    dim: bool,
 ) {
     let start = Instant::now();
     let (palette, theme) = (&snapshot.colors, &look.theme);
     let named = |name| colors::resolve(ansi::Color::Named(name), palette, theme);
     let (default_bg, cursor_color) = (named(NamedColor::Background), named(NamedColor::Cursor));
-    let t = stroke(cell);
+    let (t, px) = (stroke(look.font_size, scale), 1.0 / scale);
+    // shortcut: each column edge snaps on its own, so a cell can be one physical pixel
+    // narrower than the next. Move to one integer cell width, and place glyphs per cell,
+    // if backgrounds stop lining up with the text.
+    let x = |col: usize| snap(bounds.x + col as f32 * cell.width, scale);
     // Row, columns (two on a wide char) and shape; without focus it is always hollow.
     // A blinking cursor is hidden in the off phase of the blink.
     let cursor = snapshot.cursor;
@@ -66,14 +83,18 @@ pub fn draw(
     let mut runs: Vec<Run> = Vec::new();
 
     for (row, cells) in snapshot.rows.iter().enumerate() {
-        let y = bounds.y + row as f32 * cell.height;
-        let at = |col: usize, cols: usize| {
-            let x = bounds.x + col as f32 * cell.width;
-            edges(x, y, x + cols as f32 * cell.width, y + cell.height)
-        };
+        let y = snap(bounds.y + row as f32 * cell.height, scale);
+        let at = |col: usize, cols: usize| edges(x(col), y, x(col + cols), y + cell.height);
         let block = match &cursor {
             Some((r, cols, CursorShape::Block)) if *r == row => cols.clone(),
             _ => 0..0,
+        };
+        let selected = |col: usize| {
+            snapshot.selection.is_some_and(|range| {
+                let point =
+                    viewport_to_point(snapshot.display_offset, GridPoint::new(row, Column(col)));
+                range.contains(point)
+            })
         };
         // Background run not drawn yet: first column and color.
         let mut bg_run: Option<(usize, Color)> = None;
@@ -81,7 +102,7 @@ pub fn draw(
             let dim = c.flags.contains(Flags::DIM);
             let fg_of = |color| colors::foreground(color, dim, palette, theme);
             let (mut fg, mut bg) = (fg_of(c.fg), colors::resolve(c.bg, palette, theme));
-            if c.flags.contains(Flags::INVERSE) {
+            if c.flags.contains(Flags::INVERSE) || selected(col) {
                 (fg, bg) = (bg, fg);
             }
             if block.contains(&col) {
@@ -103,10 +124,12 @@ pub fn draw(
             let r = at(col, 1);
             if c.flags.intersects(Flags::ALL_UNDERLINES) {
                 let color = c.underline_color().map_or(fg, fg_of);
-                underline(c.flags, r, t, |line| quads.push((line, color)));
+                underline(c.flags, r, t, px, |line| quads.push((line, color)));
+            } else if link::at(cells, col).is_some() {
+                underline(Flags::UNDERLINE, r, t, px, |line| quads.push((line, fg)));
             }
             if c.flags.contains(Flags::STRIKEOUT) {
-                let middle = y + cell.height * 0.57 - t / 2.0;
+                let middle = snap(y + cell.height * 0.57 - t / 2.0, scale);
                 quads.push((edges(r.x, middle, r.x + r.width, middle + t), fg));
             }
             let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
@@ -114,7 +137,7 @@ pub fn draw(
             if c.c == ' ' || c.c == '\t' || c.flags.intersects(spacer) {
                 continue;
             }
-            let drawn = procedural(c.c, r, t, |q, alpha| quads.push((q, fg.scale_alpha(alpha))));
+            let drawn = procedural(c.c, r, t, px, |q, a| quads.push((q, fg.scale_alpha(a))));
             if !drawn {
                 push_glyph(&mut runs, col, c, fg, font(look.font, c.flags));
             }
@@ -151,6 +174,7 @@ pub fn draw(
             fill(renderer, r, color);
         }
         for run in runs.drain(..) {
+            // Unsnapped: glyphs sit where the font's advances put them, on the exact grid.
             let x = bounds.x + (run.col as f32 + run.cells as f32 / 2.0) * cell.width;
             renderer.fill_text(
                 text(run.text, run.font, look),
@@ -159,6 +183,16 @@ pub fn draw(
                 bounds,
             );
         }
+    }
+    if dim {
+        fill(
+            renderer,
+            bounds,
+            Color {
+                a: 0.18,
+                ..Color::BLACK
+            },
+        );
     }
     let micros = start.elapsed().as_micros() as u64;
     tracing::debug!(target: "myterm::render", micros, "draw");
@@ -240,14 +274,20 @@ fn push_glyph(runs: &mut Vec<Run>, col: usize, c: &Cell, fg: Color, font: Font) 
     }
 }
 
-/// Thickness of underlines, strikeout, cursor bars and light box lines: whole logical
-/// pixels, so they stay even after snapping to the pixel grid, growing with the cell.
-fn stroke(cell: Size) -> f32 {
-    (cell.height / 16.0).round().max(1.0)
+/// Thickness of underlines, strikeout, cursor bars and light box lines: about 1/20 em, the
+/// underline of JetBrains Mono, Menlo and SF Mono, in whole physical pixels so lines are even.
+fn stroke(font_size: f32, scale: f32) -> f32 {
+    (font_size * scale / 20.0).round().max(1.0) / scale
+}
+
+/// `v` moved to the nearest physical pixel edge.
+fn snap(v: f32, scale: f32) -> f32 {
+    (v * scale).round() / scale
 }
 
 /// The underlines `flags` ask for, as lines `t` thick in the bottom `3t` of `cell`.
-fn underline(flags: Flags, cell: Rectangle, t: f32, mut rect: impl FnMut(Rectangle)) {
+/// `px`: one physical pixel.
+fn underline(flags: Flags, cell: Rectangle, t: f32, px: f32, mut rect: impl FnMut(Rectangle)) {
     let (x, right, bottom) = (cell.x, cell.x + cell.width, cell.y + cell.height);
     let line = bottom - 2.0 * t;
     let mut hline = |x0: f32, x1: f32, y: f32| rect(edges(x0, y, x1, y + t));
@@ -271,7 +311,7 @@ fn underline(flags: Flags, cell: Rectangle, t: f32, mut rect: impl FnMut(Rectang
     if flags.contains(Flags::UNDERCURL) {
         // A sine wave with one period per cell, so it runs on across cells: one quad per
         // pixel column, from the wave's top edge in that column down to its bottom edge.
-        let columns = cell.width.round().max(1.0);
+        let columns = (cell.width / px).round().max(1.0);
         let step = cell.width / columns;
         let top = |i: f32| line - t * (i / columns * TAU).sin();
         for i in 0..columns as usize {
@@ -295,12 +335,23 @@ const BOX: &str = concat!(
 );
 const _: () = assert!(BOX.len() == 128 * 5);
 
-/// Box-drawing (U+2500–U+257F) and block (U+2580–U+259F) characters as rectangles
-/// that fill `cell` exactly, so lines join the next cell. Calls `rect` with each
-/// rectangle and its opacity; returns `false` for characters the font should draw.
-fn procedural(c: char, cell: Rectangle, t: f32, mut rect: impl FnMut(Rectangle, f32)) -> bool {
+/// Box-drawing (U+2500–U+257F), block (U+2580–U+259F) and Powerline arrow (U+E0B0–U+E0B3)
+/// characters as rectangles that fill `cell` exactly, so they join the next cell, where font
+/// glyphs would leave gaps or overhang at line height 1.2. Calls `rect` with each rectangle
+/// and its opacity; returns `false` for characters the font should draw. `px`: one physical pixel.
+fn procedural(
+    c: char,
+    cell: Rectangle,
+    t: f32,
+    px: f32,
+    mut rect: impl FnMut(Rectangle, f32),
+) -> bool {
     let i = c as usize;
     let (x0, y0, x1, y1, alpha) = match i {
+        0xe0b0..=0xe0b3 => {
+            powerline(i, cell, t, px, &mut rect);
+            return true;
+        }
         0x2500..0x2580 => {
             let digit = |arm: usize| BOX.as_bytes()[(i - 0x2500) * 5 + arm].wrapping_sub(b'0');
             let arms: [u8; 4] = std::array::from_fn(digit);
@@ -331,6 +382,55 @@ fn procedural(c: char, cell: Rectangle, t: f32, mut rect: impl FnMut(Rectangle, 
     };
     rect(eighths(cell, x0, y0, x1, y1), alpha);
     true
+}
+
+/// Powerline's solid (U+E0B0, U+E0B2) and thin (U+E0B1, U+E0B3) arrows pointing right and
+/// left, from the cell's corners to the middle of its other side, one pixel row at a time.
+fn powerline(i: usize, cell: Rectangle, t: f32, px: f32, rect: &mut impl FnMut(Rectangle, f32)) {
+    let (left, right) = (cell.x, cell.x + cell.width);
+    let rows = (cell.height / px).round();
+    // How far a slanted line `t` thick reaches across one row.
+    let across = t * (1.0 + (2.0 * cell.width / cell.height).powi(2)).sqrt();
+    for row in 0..rows as usize {
+        // The arrow's width at the middle of the row: zero at the corners, the cell at its middle.
+        let w = cell.width * (1.0 - ((row as f32 + 0.5) / rows * 2.0 - 1.0).abs());
+        let (x0, x1) = match i {
+            0xe0b0 => (left, left + w),
+            0xe0b1 => (left + w - across, left + w),
+            0xe0b2 => (right - w, right),
+            _ => (right - w, right - w + across),
+        };
+        coverage(
+            x0.max(left),
+            x1.min(right),
+            cell.y + row as f32 * px,
+            px,
+            rect,
+        );
+    }
+}
+
+/// Fills `x0..x1` of the pixel row at `y`: whole pixels solid, and the pixels at the ends by
+/// the share of them covered, so slanted edges come out smooth.
+fn coverage(x0: f32, x1: f32, y: f32, px: f32, rect: &mut impl FnMut(Rectangle, f32)) {
+    if x1 <= x0 {
+        return;
+    }
+    let row = |x0, x1| edges(x0, y, x1, y + px);
+    let (a, b) = ((x0 / px).ceil() * px, (x1 / px).floor() * px);
+    if a > b {
+        // Both ends in one pixel.
+        return rect(row(b, a), (x1 - x0) / px);
+    }
+    if a > x0 {
+        rect(row(a - px, a), (a - x0) / px);
+    }
+    if b > a {
+        rect(row(a, b), 1.0);
+    }
+    if x1 > b {
+        rect(row(b, b + px), (x1 - b) / px);
+    }
 }
 
 /// The part of `cell` from eighth `x0` to `x1` across and `y0` to `y1` down.
@@ -397,7 +497,7 @@ mod tests {
     /// The rectangles `c` draws in an 8×16 cell with 1 px lines, or `None` for the font.
     fn shapes(c: char) -> Option<Vec<(Rectangle, f32)>> {
         let mut out = Vec::new();
-        procedural(c, CELL, 1.0, |r, alpha| out.push((r, alpha))).then_some(out)
+        procedural(c, CELL, 1.0, 1.0, |r, alpha| out.push((r, alpha))).then_some(out)
     }
 
     fn solid(x0: f32, y0: f32, x1: f32, y1: f32) -> (Rectangle, f32) {
@@ -488,7 +588,7 @@ mod tests {
             ])
         );
         // Dashes, diagonals and everything else use the font.
-        for c in ['┄', '╍', '╱', '╳', 'a', '中', '◆'] {
+        for c in ['┄', '╍', '╱', '╳', 'a', '中', '◆', '\u{e0b4}'] {
             assert_eq!(shapes(c), None, "{c}");
         }
     }
@@ -513,7 +613,7 @@ mod tests {
     fn underlines_stay_in_the_bottom_of_the_cell() {
         let lines = |flags| {
             let mut out = Vec::new();
-            underline(flags, CELL, 1.0, |r| out.push(r));
+            underline(flags, CELL, 1.0, 1.0, |r| out.push(r));
             out
         };
         assert_eq!(lines(Flags::UNDERLINE), [edges(0.0, 14.0, 8.0, 15.0)]);
@@ -534,9 +634,88 @@ mod tests {
             assert_eq!((r.x, r.width), (i as f32, 1.0), "{r:?}");
             assert!(r.y >= 13.0 && r.y + r.height <= 16.0, "{r:?}");
         }
-        // Lines thicken with the cell, in whole pixels.
-        assert_eq!(stroke(Size::new(8.4, 16.8)), 1.0);
-        assert_eq!(stroke(Size::new(16.8, 33.6)), 2.0);
-        assert_eq!(stroke(Size::new(4.0, 8.0)), 1.0);
+    }
+
+    #[test]
+    fn lines_are_whole_physical_pixels() {
+        // 14 pt: one pixel at 1x and at 2x; then thicker with the size, never under a pixel.
+        assert_eq!(stroke(14.0, 1.0), 1.0);
+        assert_eq!(stroke(14.0, 2.0), 0.5);
+        assert_eq!(stroke(28.0, 2.0), 1.5);
+        assert_eq!(stroke(30.0, 1.0), 2.0);
+        assert_eq!(stroke(6.0, 2.0), 0.5);
+        // Edges go to the nearest physical pixel: 16.8 rounds to 17 at 1x and 2x, 8.4 to
+        // 8.5 at 2x.
+        assert_eq!(snap(16.8, 1.0), 17.0);
+        assert_eq!(snap(16.8, 2.0), 17.0);
+        assert_eq!(snap(8.4, 2.0), 8.5);
+        assert_eq!(snap(25.2, 2.0), 25.0);
+        // At 2x the curl gets a quad per physical pixel column.
+        let mut curl = Vec::new();
+        underline(Flags::UNDERCURL, CELL, 0.5, 0.5, |r| curl.push(r));
+        assert_eq!(curl.len(), 16);
+    }
+
+    #[test]
+    fn coverage_shades_partly_covered_pixels() {
+        let spans = |x0, x1, px| {
+            let mut out = Vec::new();
+            coverage(x0, x1, 0.0, px, &mut |r: Rectangle, a| {
+                out.push((r.x, r.width, a))
+            });
+            out
+        };
+        assert_eq!(
+            spans(0.25, 2.5, 1.0),
+            [(0.0, 1.0, 0.75), (1.0, 1.0, 1.0), (2.0, 1.0, 0.5)]
+        );
+        assert_eq!(spans(1.0, 3.0, 1.0), [(1.0, 2.0, 1.0)]);
+        assert_eq!(spans(0.25, 0.75, 1.0), [(0.0, 1.0, 0.5)]);
+        assert_eq!(spans(0.25, 1.0, 0.5), [(0.0, 0.5, 0.5), (0.5, 0.5, 1.0)]);
+        assert_eq!(spans(2.0, 2.0, 1.0), []);
+    }
+
+    #[test]
+    fn powerline_arrows_fill_their_cell() {
+        let (solid, thin) = (shapes('\u{e0b0}').unwrap(), shapes('\u{e0b1}').unwrap());
+        let in_row = |shapes: &[(Rectangle, f32)], row| -> Vec<(f32, f32)> {
+            let spans = shapes.iter().filter(|(r, _)| r.y == row as f32);
+            spans.map(|(r, _)| (r.x, r.x + r.width)).collect()
+        };
+        for row in 0..16 {
+            // Each pixel row of the solid arrow starts at the left edge; the thin one ends
+            // where the solid one does, along its slanted edge.
+            let start = in_row(&solid, row)
+                .iter()
+                .map(|s| s.0)
+                .fold(f32::MAX, f32::min);
+            assert_eq!(start, 0.0, "row {row}");
+            let end = |shapes| in_row(shapes, row).iter().map(|s| s.1).fold(0.0, f32::max);
+            assert_eq!(end(&thin), end(&solid), "row {row}");
+        }
+        let area = |shapes: &[(Rectangle, f32)]| -> f32 {
+            shapes.iter().map(|(r, a)| r.width * r.height * a).sum()
+        };
+        // Half the cell, like a triangle, all of it inside the cell.
+        assert_eq!(area(&solid), 64.0);
+        assert!(
+            solid
+                .iter()
+                .all(|(r, _)| r.x >= 0.0 && r.x + r.width <= 8.0)
+        );
+        assert!(area(&thin) > 16.0 && area(&thin) < 24.0, "{}", area(&thin));
+        // Left-pointing arrows mirror the right-pointing ones.
+        let spans = |c, flip: bool| {
+            let mut out: Vec<[i32; 4]> = (shapes(c).unwrap().iter())
+                .map(|(r, a)| {
+                    let x = if flip { 8.0 - r.x - r.width } else { r.x };
+                    [x, r.y, r.width, *a].map(|v| (v * 1000.0).round() as i32)
+                })
+                .collect();
+            out.sort();
+            out
+        };
+        assert_eq!(spans('\u{e0b0}', true), spans('\u{e0b2}', false));
+        assert_eq!(spans('\u{e0b1}', true), spans('\u{e0b3}', false));
     }
 }

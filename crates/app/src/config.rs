@@ -1,5 +1,6 @@
 //! `~/.config/myterm/config.toml` (BRIEF §5): the settings and their defaults.
-//! Every key is optional; a missing one keeps its default. [`watch`] reloads it on save.
+//! Every key is optional; a missing one keeps its default. [`watch`] reloads the file on
+//! save, and also reports when a file in `themes/` is saved.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,6 +15,17 @@ pub const TEMPLATE: &str = include_str!("../../../assets/config.toml");
 
 /// Quiet time that ends a burst of events: one save can write, rename and delete files.
 const SETTLE: Duration = Duration::from_millis(80);
+/// Inclusive font size limits, in points. Zoom and `font.size` share them.
+pub const FONT_SIZES: (f32, f32) = (6.0, 72.0);
+
+/// A save the watcher noticed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    /// `config.toml` was saved.
+    Config(Result<Config, String>),
+    /// A theme file was saved. The config itself did not change.
+    Theme,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -103,9 +115,7 @@ pub enum CursorStyle {
 pub struct Terminal {
     pub scrollback_lines: usize,
     pub option_as_meta: OptionAsMeta,
-    #[allow(dead_code)] // read with selection in M3
     pub copy_on_select: bool,
-    #[allow(dead_code)] // read with paste in M3
     pub confirm_multiline_paste: bool,
 }
 
@@ -175,7 +185,12 @@ pub fn load(path: &Path) -> Result<Config, String> {
         }
         None => format!("{name}: {}", err.message()),
     })?;
-    clamp("font.size", &mut config.font.size, 6.0, 72.0);
+    clamp(
+        "font.size",
+        &mut config.font.size,
+        FONT_SIZES.0,
+        FONT_SIZES.1,
+    );
     clamp("font.line_height", &mut config.font.line_height, 0.8, 3.0);
     clamp("window.padding", &mut config.window.padding, 0.0, 200.0);
     let lines = &mut config.terminal.scrollback_lines;
@@ -196,14 +211,15 @@ fn clamp<T: PartialOrd + Copy + std::fmt::Display>(key: &str, value: &mut T, min
     *value = clamped;
 }
 
-/// The config at `path` each time it is saved: `Err` when it does not parse.
-pub fn watch(path: PathBuf) -> iced::Subscription<Result<Config, String>> {
+/// The config at `path` each time it is saved, and an [`Update::Theme`] when a file in
+/// `themes/` next to it is saved.
+pub fn watch(path: PathBuf) -> iced::Subscription<Update> {
     iced::Subscription::run_with(path, |path| changes(path))
 }
 
 /// [`watch`] as a plain stream. It owns the watcher, so dropping it stops FSEvents, which
 /// hangs up on the thread and ends it too.
-fn changes(path: &Path) -> impl Stream<Item = Result<Config, String>> + use<> {
+fn changes(path: &Path) -> impl Stream<Item = Update> + use<> {
     let path = path.to_owned();
     // Starts at the first poll, on iced's executor: FSEvents takes a few ms to set up, and
     // iced builds subscriptions on the UI thread at launch.
@@ -219,40 +235,66 @@ fn changes(path: &Path) -> impl Stream<Item = Result<Config, String>> + use<> {
     .flatten()
 }
 
-/// Watches the folder of `path` (editors save in place, by rename, or by delete and create)
-/// and, once events on the file settle, sends the config to `tx` if it changed.
+/// Watches the folder of `path` and `themes/` beside it (editors save in place, by rename,
+/// or by delete and create) and, once events settle, sends what changed.
 // shortcut: a symlinked config reloads when the link changes, not when its target is edited
 // elsewhere; also watch the target's folder if dotfile managers need it.
-fn start(
-    path: &Path,
-    tx: UnboundedSender<Result<Config, String>>,
-) -> notify::Result<RecommendedWatcher> {
+fn start(path: &Path, tx: UnboundedSender<Update>) -> notify::Result<RecommendedWatcher> {
     let path = std::path::absolute(path)?;
     let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(notify::Error::generic("not a file path"));
     };
     let name = name.to_owned();
-    std::fs::create_dir_all(dir)?;
+    let themes = dir.join("themes");
+    // Our own folders. Creating them means a theme file saved later is watched too.
+    std::fs::create_dir_all(&themes)?;
     let (events_tx, events) = std::sync::mpsc::channel();
     let mut watcher = notify::recommended_watcher(events_tx)?;
     watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    watcher.watch(&themes, RecursiveMode::NonRecursive)?;
     // After the watch starts, so a save in between is seen as a change, not lost.
     let mut last = load(&path);
     std::thread::Builder::new()
         .name("config-watch".into())
         .spawn(move || {
+            let hit = |event: &notify::Event, config: &mut bool, theme: &mut bool| {
+                for path in &event.paths {
+                    *config |= path.file_name() == Some(name.as_os_str());
+                    // Match the parent name, not the full path: FSEvents reports the
+                    // symlink-resolved path (`/private/var`), `absolute` does not.
+                    let in_themes = path
+                        .parent()
+                        .is_some_and(|parent| parent.file_name() == Some("themes".as_ref()));
+                    *theme |= in_themes && path.extension() == Some("toml".as_ref());
+                }
+            };
             // `recv` sleeps until an event; it fails once the watcher is dropped.
             while let Ok(event) = events.recv() {
-                if !event.is_ok_and(|e| e.paths.iter().any(|p| p.file_name() == Some(&*name))) {
+                let (mut config, mut theme) = (false, false);
+                if let Ok(event) = event {
+                    hit(&event, &mut config, &mut theme);
+                }
+                if !config && !theme {
                     continue;
                 }
-                while events.recv_timeout(SETTLE).is_ok() {}
-                let config = load(&path);
-                if config != last {
-                    last = config.clone();
-                    if tx.unbounded_send(config).is_err() {
-                        return;
+                while let Ok(next) = events.recv_timeout(SETTLE) {
+                    if let Ok(next) = next {
+                        hit(&next, &mut config, &mut theme);
                     }
+                }
+                if config {
+                    let loaded = load(&path);
+                    if loaded != last {
+                        last = loaded.clone();
+                        if tx.unbounded_send(Update::Config(loaded)).is_err() {
+                            return;
+                        }
+                        // apply() re-reads the theme, so this save covers both.
+                        theme = false;
+                    }
+                }
+                if theme && tx.unbounded_send(Update::Theme).is_err() {
+                    return;
                 }
             }
         })?;
@@ -384,7 +426,7 @@ mod tests {
         let size = |size| {
             let mut config = Config::default();
             config.font.size = size;
-            Some(Ok(config))
+            Some(Update::Config(Ok(config)))
         };
         // Nothing at the start; the folder is created and the missing file means the defaults.
         let mut changes = Box::pin(changes(&path));
@@ -407,8 +449,25 @@ mod tests {
         assert_eq!(within(&mut changes, Duration::from_millis(500)), None);
         save("[font]\nsize = \"big\"\n");
         let error = "config.toml line 2: invalid type: string \"big\", expected f32";
-        assert_eq!(next(&mut changes), Some(Err(error.into())));
+        assert_eq!(next(&mut changes), Some(Update::Config(Err(error.into()))));
         assert_eq!(within(&mut changes, Duration::from_millis(500)), None);
+        drop(changes);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn saving_a_theme_file_reloads_it() {
+        let base = scratch("theme");
+        let dir = base.join("myterm");
+        let mut changes = Box::pin(changes(&dir.join("config.toml")));
+        assert_eq!(within(&mut changes, Duration::from_millis(300)), None);
+        let theme = dir.join("themes/gruvbox.toml");
+        assert!(theme.parent().unwrap().is_dir());
+        std::fs::write(&theme, "foreground = \"#ffffff\"\n").unwrap();
+        assert_eq!(next(&mut changes), Some(Update::Theme));
+        // The same bytes again are still a save: the theme is re-read either way.
+        std::fs::write(&theme, "foreground = \"#ffffff\"\n").unwrap();
+        assert_eq!(next(&mut changes), Some(Update::Theme));
         drop(changes);
         std::fs::remove_dir_all(base).unwrap();
     }

@@ -49,3 +49,23 @@ Timestamps for each phase (x86_64 under Rosetta, warm): process to `boot` ~50 ms
 
 ## D12. notify 8, not 9 (2026-12-18)
 notify 9's FSEvents thread wakes every 0.5 s to check a stop flag: about 80 context switches per 5 s while idle. notify 8.2.1 sleeps until an event, so the idle CPU budget holds. Risk: 8.2.1 panics on an FSEvents flag it does not know or on a path that isn't UTF-8, and with `panic = "abort"` that closes the app. Neither can happen on current macOS (no newer flags; APFS names are UTF-8). Revisit when notify 9 stops polling. The watcher creates `~/.config/myterm/` if it is missing (our own folder), so the bench scripts set `MYTERM_CONFIG` to a temp file.
+
+## D13. Missing fonts use Menlo; strokes are one physical pixel (2026-12-18)
+- `terminal::font` keeps the configured family when it is bundled or installed, and uses Menlo otherwise. A missing name would fall through to a proportional face (cosmic-text tries `.SF NS` before Menlo) and the columns would drift. Bundled names are read from the font bytes, so the default family does not wait on the system font scan (D10). Emoji and CJK still use cosmic-text's own fallback list, which on macOS includes Menlo and Apple Color Emoji.
+- Row height snaps to whole physical pixels. Underlines, cursors and box lines are about 1/20 em thick and at least one physical pixel. Powerline arrows U+E0B0–U+E0B3 are covered pixel rows, so they meet the next cell at line height 1.2. Column edges snap on their own, so a cell can be one physical pixel narrower than its neighbor; the glyphs stay on the font's advance. `draw` logs its CPU time at `myterm::render` (building quads and text, not the GPU).
+- The cell cache includes the window scale. A zoom rebuilds the view, the widget remeasures before the paint, and iced applies the resize in that same pass, so the frame is not drawn on the old cell size.
+
+## D14. Theme files reload on save (2026-12-18)
+The config watcher also watches `themes/` beside the config, on the same notify 8 watcher (D12), so idle CPU does not grow a second thread. Saving a theme file re-reads the active theme. A `config.toml` error stays on the bar; a theme error replaces it until the file parses. FSEvents reports the symlink-resolved path (`/private/var`, not `/var`), so a theme file is matched by its parent directory's name.
+
+## D15. Workspace rust-version is 1.88 (2026-12-18)
+iced 0.14 requires Rust 1.88. The workspace said 1.85, which is below what it actually builds with.
+
+## D16. Selection, paste, search and links use the terminal grid (2026-12-18)
+- Mouse selection is `alacritty_terminal`'s: drag, double-click word, triple-click line, Option-drag block. The view inverts the cells in the selection range. Copy is Cmd+C; `copy_on_select` copies on mouse-up.
+- Paste is Cmd+V. A newline asks first when `confirm_multiline_paste` is on. Bracketed-paste mode wraps the text; otherwise newlines become carriage returns.
+- OSC 52 copy is Alacritty's default (`OnlyCopy`): vim and tmux can set the clipboard, and they cannot read it. That is the event `ClipboardStore` already produced; the app writes it to the system clipboard.
+- Cmd+F selects the match (plain text, or a regex). Cmd+click opens an OSC 8 link or a typed `http`, `https` or `mailto` URL with `/usr/bin/open`. Other schemes are ignored.
+
+## D17. Tabs hold a pane grid; OSC 7 sets the folder for the next shell (2026-12-18)
+A tab is an iced `pane_grid`. Cmd+D splits right, Cmd+Shift+D splits down, and dragging a divider resizes. Cmd+Shift+Enter zooms the focused pane. The tab bar is always visible. The active tab is a soft chip in the theme colors, and a tab's close button shows while the pointer is on it. A new shell starts in the focused pane's directory once OSC 7 has reported it (`file://host/path`, percent-decoded). Until the shell integration in M5, zsh does not send OSC 7, so a new tab still starts in the home directory. The tab's title is the user's name if they set one, else a remote host, else the program's OSC title, else the folder name.

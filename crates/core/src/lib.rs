@@ -33,6 +33,7 @@ use alacritty_terminal::term::{ClipboardType, Config, TermDamage, TermMode, poin
 use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor, Rgb};
 use crossbeam_channel::{Receiver, Sender};
 
+mod osc;
 mod pty;
 
 /// The `alacritty_terminal` state behind a [`Terminal`]. Use it for selection,
@@ -201,6 +202,9 @@ pub struct Terminal {
     size: PaneSize,
     palette: Colors,
     scrollback_lines: usize,
+    /// OSC 7 scanner. OSC 133 is still ignored (M5).
+    shell: osc::Scan,
+    shell_events: Vec<PaneEvent>,
 }
 
 impl Terminal {
@@ -225,6 +229,8 @@ impl Terminal {
             size,
             palette: Colors::default(),
             scrollback_lines,
+            shell: osc::Scan::default(),
+            shell_events: Vec::new(),
         }
     }
 
@@ -238,7 +244,10 @@ impl Terminal {
         if sync_end.is_some_and(|end| end <= Instant::now()) {
             self.parser.stop_sync(&mut self.term);
         }
-        // shortcut: OSC 133/7 are not scanned yet, so ShellEvent is never sent; lands in M5
+        // shortcut: OSC 133 is not scanned yet; shell integration lands in M5.
+        for event in self.shell.push(bytes) {
+            self.shell_events.push(PaneEvent::Shell(event));
+        }
         self.parser.advance(&mut self.term, bytes);
         if offset != 0 {
             self.keep_scrolled_view(offset, history);
@@ -267,7 +276,9 @@ impl Terminal {
     /// Take the events produced since the last call, in order. Never yields
     /// [`PaneEvent::Wakeup`] or [`PaneEvent::Exited`]; those come from [`Pane`].
     pub fn drain_events(&mut self) -> Vec<PaneEvent> {
-        self.events.try_iter().collect()
+        let mut events: Vec<PaneEvent> = self.events.try_iter().collect();
+        events.append(&mut self.shell_events);
+        events
     }
 
     /// Take the bytes the program expects back (DA, DSR, color queries).

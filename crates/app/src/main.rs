@@ -4,14 +4,16 @@
 //! is drawn; `--screenshot <path> [--script <file>]` types the script, waits for
 //! the output to settle, saves a PNG of the window and exits; `--focused` draws as
 //! if the window had keyboard focus, without taking it; `--bench-latency` reports
-//! keypress-to-frame latency (see `bench`).
+//! keypress-to-frame latency (see `bench`). Those runs keep the window hidden.
 
 mod bench;
 mod config;
+mod layout;
 mod script;
 mod terminal;
 mod theme;
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -19,28 +21,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use iced::clipboard;
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::key::Named;
 use iced::theme::Mode;
-use iced::widget::{column, container, text};
+use iced::widget::pane_grid::{self, Axis, Direction};
+use iced::widget::{Id, button, column, container, mouse_area, row, text, text_input};
 use iced::{Element, Fill, Padding, Size, Subscription, Task, keyboard, window};
 use myterm_core::alacritty_terminal::grid::Scroll;
 use myterm_core::alacritty_terminal::term::TermMode;
 use myterm_core::alacritty_terminal::vte::ansi::{
     Color as AnsiColor, CursorShape, CursorStyle, NamedColor,
 };
-use myterm_core::{EventSink, Pane, PaneConfig, PaneEvent, PaneSize, Snapshot};
+use myterm_core::{EventSink, Pane, PaneConfig, PaneEvent, PaneSize, ShellEvent, Snapshot};
 use tracing_subscriber::EnvFilter;
 
 use config::Config;
 use terminal::Look;
 use theme::Theme;
 
-/// Room at the top for the traffic lights of the merged title bar, above the padding.
-const TITLE_BAR: f32 = 28.0;
-/// Font zoom limits, in points.
-const FONT_SIZES: (f32, f32) = (6.0, 72.0);
 /// Half a blink period.
 const BLINK: Duration = Duration::from_millis(530);
 /// The bundled JetBrains Mono (OFL, `assets/fonts`), the default font.
@@ -58,6 +58,8 @@ fn main() -> iced::Result {
         eprintln!("myterm: {err}");
         std::process::exit(2);
     });
+    // Benches and scripts must not open a window over whatever else is on screen.
+    let show_window = !args.unattended();
 
     let app = iced::application(move || App::new(args.clone()), App::update, App::view);
     FONTS
@@ -68,6 +70,7 @@ fn main() -> iced::Result {
         .style(App::style)
         .window(window::Settings {
             size: Size::new(900.0, 600.0),
+            visible: show_window,
             platform_specific: window::settings::PlatformSpecific {
                 title_hidden: true,
                 titlebar_transparent: true,
@@ -86,6 +89,16 @@ struct Args {
     script: Vec<script::Step>,
     /// Draw as if focused: scripted windows open in the background.
     focused: bool,
+}
+
+impl Args {
+    /// A bench or a script: nothing to show, and the window would cover other work.
+    fn unattended(&self) -> bool {
+        self.bench_startup
+            || self.bench_latency
+            || self.screenshot.is_some()
+            || !self.script.is_empty()
+    }
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -114,6 +127,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
 pub struct Settings {
     /// `terminal.option_as_meta`.
     option_as_meta: config::OptionAsMeta,
+    copy_on_select: bool,
+    confirm_multiline_paste: bool,
 }
 
 /// App commands bound to keys (BRIEF §6); the script and, from M5, the palette run them by name.
@@ -123,6 +138,21 @@ pub enum Action {
     ZoomOut,
     ZoomReset,
     OpenConfig,
+    Copy,
+    Paste,
+    Find,
+    NewTab,
+    Close,
+    /// Tab 1–9.
+    Tab(u8),
+    TabPrev,
+    TabNext,
+    SplitRight,
+    SplitDown,
+    Focus(Direction),
+    /// Zoom the focused pane, or restore it.
+    ZoomPane,
+    Rename,
 }
 
 impl Action {
@@ -132,6 +162,15 @@ impl Action {
             "zoom_out" => Action::ZoomOut,
             "zoom_reset" => Action::ZoomReset,
             "open_config" => Action::OpenConfig,
+            "copy" => Action::Copy,
+            "paste" => Action::Paste,
+            "find" => Action::Find,
+            "new_tab" => Action::NewTab,
+            "close" => Action::Close,
+            "split_right" => Action::SplitRight,
+            "split_down" => Action::SplitDown,
+            "zoom_pane" => Action::ZoomPane,
+            "rename" => Action::Rename,
             _ => return None,
         })
     }
@@ -147,21 +186,51 @@ struct App {
     mode: Mode,
     /// A config or theme error, shown in a bar until the next good save.
     error: Option<String>,
-    pane: Option<Pane>,
-    snapshot: Snapshot,
-    size: PaneSize,
+    slots: HashMap<u64, Slot>,
+    desk: layout::Desk,
+    next_id: u64,
+    /// Tab under the pointer, so its close button shows.
+    hover: Option<usize>,
+    /// Tab being dragged to reorder.
+    dragging: Option<usize>,
+    renaming: bool,
+    rename_text: String,
     scale: f32,
-    title: String,
     /// The window has keyboard focus.
     focused: bool,
     /// For the benchmarks: the shell's first output reached the snapshot.
     has_output: bool,
     /// `--bench-latency` state.
     latency: Option<bench::Latency>,
+    /// Cmd+F. `None` hides the bar.
+    find: Option<Find>,
+    /// A multi-line paste waiting for confirmation.
+    pending_paste: Option<String>,
 }
 
+/// The find bar.
+struct Find {
+    query: String,
+    regex: bool,
+    /// The pattern did not compile.
+    bad: bool,
+}
+
+/// One shell and what the view draws for it.
+struct Slot {
+    pane: Pane,
+    snapshot: Snapshot,
+    size: PaneSize,
+    /// OSC 0/2.
+    title: String,
+    cwd: Option<PathBuf>,
+    /// OSC 7 host, when it is not this machine.
+    host: Option<String>,
+}
+
+#[derive(Clone)]
 enum Message {
-    Pane(PaneEvent),
+    Pane(u64, PaneEvent),
     /// Bytes for the program; the view first scrolls back to the bottom.
     Input(Vec<u8>),
     /// A named key from `--script`.
@@ -169,7 +238,18 @@ enum Message {
     /// The wheel outside mouse reporting, in lines up (negative: down): arrow keys on the
     /// alternate screen, else the view moves through the scrollback.
     Scroll(i32),
-    Resize(PaneSize),
+    Resize(u64, PaneSize),
+    /// A divider moved.
+    SplitResize(pane_grid::ResizeEvent),
+    /// The pointer went down in this shell.
+    Focus(u64),
+    TabHover(Option<usize>),
+    TabDrag(usize),
+    TabEnter(usize),
+    TabDrop,
+    CloseTab(usize),
+    RenameText(String),
+    RenameSubmit,
     Scale(f32),
     /// The window gained (`true`) or lost keyboard focus.
     Focused(bool),
@@ -178,6 +258,20 @@ enum Message {
     Blink,
     /// The config file was saved.
     Config(Result<Config, String>),
+    /// A theme file was saved.
+    Theme,
+    /// The mouse is selecting.
+    Select(terminal::Select),
+    /// Cmd+click at a viewport cell.
+    Link((usize, usize)),
+    /// Clipboard contents for Cmd+V.
+    Pasted(Option<String>),
+    /// The multi-line paste bar: paste, or drop it.
+    PasteAnswer(bool),
+    FindQuery(String),
+    /// Next (`true`) or previous match.
+    FindStep(bool),
+    FindRegex,
     SystemTheme(Mode),
     /// `--script` typed everything and the output settled.
     ScriptDone,
@@ -201,13 +295,18 @@ impl App {
             config_path,
             mode: Mode::None,
             error: None,
-            pane: None,
-            snapshot: Snapshot::default(),
-            size: PaneConfig::default().size,
+            slots: HashMap::new(),
+            desk: layout::Desk::new(1),
+            next_id: 2,
+            hover: None,
+            dragging: None,
+            renaming: false,
+            rename_text: String::new(),
             scale: 1.0,
-            title: "myterm".into(),
             focused: true,
             has_output: false,
+            find: None,
+            pending_paste: None,
         };
         match loaded {
             Ok(config) => app.apply(config),
@@ -222,6 +321,7 @@ impl App {
         std::thread::spawn(iced::advanced::graphics::text::font_system);
         let (tx, rx) = mpsc::unbounded();
         *INBOX.lock().unwrap() = Some(rx);
+        *INBOX_TX.lock().unwrap() = Some(tx.clone());
         let spawned = app.spawn(tx);
         let scale = window::latest()
             .and_then(window::scale_factor)
@@ -241,13 +341,14 @@ impl App {
         self.config = config;
         self.error = None;
         self.select_theme();
-        if let Some(pane) = &self.pane {
-            let (lines, cursor) = (
-                self.config.terminal.scrollback_lines,
-                cursor_style(&self.config.cursor),
-            );
-            pane.with_terminal(|terminal| terminal.set_options(lines, cursor));
-            pane.update_snapshot(&mut self.snapshot);
+        let (lines, cursor) = (
+            self.config.terminal.scrollback_lines,
+            cursor_style(&self.config.cursor),
+        );
+        for slot in self.slots.values_mut() {
+            slot.pane
+                .with_terminal(|terminal| terminal.set_options(lines, cursor));
+            slot.pane.update_snapshot(&mut slot.snapshot);
         }
     }
 
@@ -266,51 +367,122 @@ impl App {
 
     /// Give the pane the theme's colors, so programs that ask (OSC 4/10/11) get them.
     fn share_palette(&self) {
-        if let Some(pane) = &self.pane {
-            let colors = self.look.theme.colors();
-            pane.with_terminal(|terminal| terminal.set_palette(colors));
+        let colors = self.look.theme.colors();
+        for slot in self.slots.values() {
+            slot.pane
+                .with_terminal(|terminal| terminal.set_palette(colors));
         }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Pane(PaneEvent::Wakeup) => {
-                let Some(pane) = &self.pane else {
+            Message::Pane(id, PaneEvent::Wakeup) => {
+                let Some(slot) = self.slots.get_mut(&id) else {
                     return Task::none();
                 };
-                pane.update_snapshot(&mut self.snapshot);
+                slot.pane.update_snapshot(&mut slot.snapshot);
+                let cursor = slot.snapshot.cursor.map(|cursor| cursor.col);
+                let output = slot
+                    .snapshot
+                    .rows
+                    .iter()
+                    .flatten()
+                    .any(|cell| cell.c != ' ');
                 if let Some(latency) = &mut self.latency {
-                    latency.output(self.snapshot.cursor.map(|cursor| cursor.col));
+                    latency.output(cursor);
                 }
                 if !self.has_output {
                     // shortcut: first output, not first prompt; switch to OSC 133 in M5
-                    self.has_output = self.snapshot.rows.iter().flatten().any(|c| c.c != ' ');
+                    self.has_output = output;
                 }
             }
-            Message::Pane(PaneEvent::Title(title)) => {
-                self.title = title.unwrap_or_else(|| "myterm".into());
+            Message::Pane(id, PaneEvent::Title(title)) => {
+                if let Some(slot) = self.slots.get_mut(&id) {
+                    slot.title = title.unwrap_or_else(|| "myterm".into());
+                }
             }
-            Message::Pane(PaneEvent::Exited(_)) => return iced::exit(),
-            // Bell, OSC 52 and shell-integration markers come in later milestones.
-            Message::Pane(_) => {}
+            Message::Pane(id, PaneEvent::Shell(ShellEvent::Cwd { host, path })) => {
+                if let Some(slot) = self.slots.get_mut(&id) {
+                    let local = local_host();
+                    slot.host = host.filter(|host| local.as_ref() != Some(host));
+                    slot.cwd = Some(path);
+                }
+            }
+            Message::Pane(id, PaneEvent::Exited(_)) => return self.shell_exited(id),
+            Message::Pane(_, PaneEvent::ClipboardStore(text)) => return clipboard::write(text),
+            Message::Pane(_, _) => {}
+            Message::Focus(id) => self.focus_id(id),
+            Message::SplitResize(event) => {
+                self.desk.tab_mut().grid.resize(event.split, event.ratio)
+            }
+            Message::TabHover(index) => self.hover = index,
+            Message::TabDrag(index) => self.dragging = Some(index),
+            Message::TabEnter(index) => {
+                if let Some(from) = self.dragging {
+                    self.desk.swap_tabs(from, index);
+                    self.dragging = Some(index);
+                }
+            }
+            Message::TabDrop => self.dragging = None,
+            Message::CloseTab(index) => return self.close_tab(index),
+            Message::RenameText(text) => self.rename_text = text,
+            Message::RenameSubmit => {
+                let text = self.rename_text.trim().to_owned();
+                self.desk.tab_mut().name = (!text.is_empty()).then_some(text);
+                self.renaming = false;
+            }
+            Message::Select(select) => return self.select(select),
+            Message::Link(cell) => self.open_link(cell),
+            Message::Pasted(text) => return self.pasted(text.unwrap_or_default()),
+            Message::PasteAnswer(false) => self.pending_paste = None,
+            Message::PasteAnswer(true) => {
+                if let Some(text) = self.pending_paste.take() {
+                    self.write_paste(text);
+                }
+            }
+            Message::FindQuery(query) => {
+                if let Some(find) = &mut self.find {
+                    find.query = query;
+                    find.bad = false;
+                }
+                self.search(true, true);
+            }
+            Message::FindStep(forward) => self.search(forward, false),
+            Message::FindRegex => {
+                if let Some(find) = &mut self.find {
+                    find.regex = !find.regex;
+                    find.bad = false;
+                }
+                self.search(true, true);
+            }
             Message::Input(bytes) => {
                 self.look.cursor_on = true;
                 self.write(bytes);
             }
             Message::Key(key) => {
-                if let Some(bytes) = terminal::encode_named(key, self.snapshot.mode) {
+                let mode = self
+                    .slot()
+                    .map(|slot| slot.snapshot.mode)
+                    .unwrap_or_default();
+                if let Some(bytes) = terminal::encode_named(key, mode) {
                     self.write(bytes);
                 }
             }
-            Message::Scroll(lines) => match terminal::alternate_scroll(lines, self.snapshot.mode) {
-                Some(arrows) => self.write(arrows),
-                None => self.scroll(Scroll::Delta(lines)),
-            },
-            Message::Resize(size) => {
-                self.size = size;
-                if let Some(pane) = &self.pane {
-                    pane.resize(size);
-                    pane.update_snapshot(&mut self.snapshot);
+            Message::Scroll(lines) => {
+                let mode = self
+                    .slot()
+                    .map(|slot| slot.snapshot.mode)
+                    .unwrap_or_default();
+                match terminal::alternate_scroll(lines, mode) {
+                    Some(arrows) => self.write(arrows),
+                    None => self.scroll(Scroll::Delta(lines)),
+                }
+            }
+            Message::Resize(id, size) => {
+                if let Some(slot) = self.slots.get_mut(&id) {
+                    slot.size = size;
+                    slot.pane.resize(size);
+                    slot.pane.update_snapshot(&mut slot.snapshot);
                 }
             }
             Message::Scale(scale) => self.scale = scale,
@@ -318,18 +490,35 @@ impl App {
             Message::Focused(focused) => {
                 self.focused = focused;
                 self.look.cursor_on = true;
-                if let Some(pane) = &self.pane
-                    && self.snapshot.mode.contains(TermMode::FOCUS_IN_OUT)
-                {
-                    pane.write(if focused { &b"\x1b[I"[..] } else { b"\x1b[O" });
+                let report = self
+                    .slot()
+                    .is_some_and(|slot| slot.snapshot.mode.contains(TermMode::FOCUS_IN_OUT));
+                if report {
+                    self.write(if focused {
+                        b"\x1b[I".to_vec()
+                    } else {
+                        b"\x1b[O".to_vec()
+                    });
                 }
             }
-            Message::Action(action) => self.run(action),
+            Message::Action(action) => return self.run(action),
             Message::Blink => self.look.cursor_on = !self.look.cursor_on,
             Message::Config(Ok(config)) => self.apply(config),
             Message::Config(Err(err)) => {
                 tracing::warn!("{err}");
                 self.error = Some(err);
+            }
+            Message::Theme => {
+                // A bad config.toml stays on the bar. A theme error is replaced by this read.
+                let config_error = self
+                    .error
+                    .clone()
+                    .filter(|err| err.starts_with("config.toml"));
+                self.error = None;
+                self.select_theme();
+                if self.error.is_none() {
+                    self.error = config_error;
+                }
             }
             Message::SystemTheme(mode) => {
                 self.mode = mode;
@@ -356,7 +545,9 @@ impl App {
                 }
             }
             Message::Probe => {
-                let col = self.snapshot.cursor.map(|cursor| cursor.col);
+                let col = self
+                    .slot()
+                    .and_then(|slot| slot.snapshot.cursor.map(|cursor| cursor.col));
                 if self
                     .latency
                     .as_mut()
@@ -369,63 +560,273 @@ impl App {
         Task::none()
     }
 
-    fn run(&mut self, action: Action) {
+    fn run(&mut self, action: Action) -> Task<Message> {
         let size = self.config.font.size;
         match action {
-            Action::ZoomIn => self.look.font_size = (self.look.font_size + 1.0).min(FONT_SIZES.1),
-            Action::ZoomOut => self.look.font_size = (self.look.font_size - 1.0).max(FONT_SIZES.0),
-            Action::ZoomReset => self.look.font_size = size.clamp(FONT_SIZES.0, FONT_SIZES.1),
+            Action::ZoomIn => {
+                self.look.font_size = (self.look.font_size + 1.0).min(config::FONT_SIZES.1);
+            }
+            Action::ZoomOut => {
+                self.look.font_size = (self.look.font_size - 1.0).max(config::FONT_SIZES.0);
+            }
+            Action::ZoomReset => {
+                self.look.font_size = size.clamp(config::FONT_SIZES.0, config::FONT_SIZES.1);
+            }
             Action::OpenConfig => {
                 if let Err(err) = config::open(&self.config_path) {
                     tracing::error!("cannot open {}: {err}", self.config_path.display());
                 }
             }
+            Action::Copy => {
+                let text = self.slot().and_then(|slot| {
+                    slot.pane
+                        .with_terminal(|terminal| terminal.term().selection_to_string())
+                });
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    return clipboard::write(text);
+                }
+            }
+            Action::Paste => return clipboard::read().map(Message::Pasted),
+            Action::NewTab => return self.open_tab(),
+            Action::Close => return self.close_focused(),
+            Action::Tab(n) => self.desk.select(n.saturating_sub(1) as usize),
+            Action::TabPrev => self.desk.cycle(-1),
+            Action::TabNext => self.desk.cycle(1),
+            Action::SplitRight => return self.open_split(Axis::Vertical),
+            Action::SplitDown => return self.open_split(Axis::Horizontal),
+            Action::Focus(direction) => self.desk.focus_neighbor(direction),
+            Action::ZoomPane => self.desk.zoom(),
+            Action::Rename => {
+                self.rename_text = self.tab_label(self.desk.current);
+                self.renaming = true;
+                return iced::widget::operation::focus(Id::new("rename"));
+            }
+            Action::Find => {
+                self.find = match self.find.take() {
+                    Some(_) => None,
+                    None => Some(Find {
+                        query: String::new(),
+                        regex: false,
+                        bad: false,
+                    }),
+                };
+                if self.find.is_some() {
+                    return iced::widget::operation::focus(Id::new("find"));
+                }
+            }
+        }
+        Task::none()
+    }
+
+    fn select(&mut self, select: terminal::Select) -> Task<Message> {
+        let copy_on_select = self.settings.copy_on_select;
+        let Some(slot) = self.slot_mut() else {
+            return Task::none();
+        };
+        let copy = match select {
+            terminal::Select::End if copy_on_select => slot
+                .pane
+                .with_terminal(|terminal| terminal.term().selection_to_string()),
+            other => {
+                let snapshot = slot.snapshot.clone();
+                slot.pane.with_terminal(|terminal| {
+                    terminal::select(terminal.term_mut(), &snapshot, other)
+                });
+                None
+            }
+        };
+        let slot = self.slot_mut().expect("focused shell");
+        slot.pane.update_snapshot(&mut slot.snapshot);
+        match copy.filter(|text| !text.is_empty()) {
+            Some(text) => clipboard::write(text),
+            None => Task::none(),
+        }
+    }
+
+    fn open_link(&self, (col, row): (usize, usize)) {
+        let Some(url) = self.slot().and_then(|slot| {
+            slot.snapshot
+                .rows
+                .get(row)
+                .and_then(|cells| terminal::link_at(cells, col))
+        }) else {
+            return;
+        };
+        if let Err(err) = std::process::Command::new("/usr/bin/open")
+            .arg(&url)
+            .spawn()
+        {
+            tracing::error!("cannot open {url}: {err}");
+        }
+    }
+
+    fn pasted(&mut self, text: String) -> Task<Message> {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if text.is_empty() {
+            return Task::none();
+        }
+        if terminal::confirm_paste(&text, self.settings.confirm_multiline_paste) {
+            self.pending_paste = Some(text);
+            return Task::none();
+        }
+        self.write_paste(text);
+        Task::none()
+    }
+
+    fn write_paste(&mut self, text: String) {
+        let bracketed = self
+            .slot()
+            .is_some_and(|slot| slot.snapshot.mode.contains(TermMode::BRACKETED_PASTE));
+        self.write(terminal::encode_paste(&text, bracketed));
+    }
+
+    /// `from_top` restarts at the top of the scrollback. A query change does that;
+    /// Next and Previous continue from the current match.
+    fn search(&mut self, forward: bool, from_top: bool) {
+        let Some(find) = &self.find else {
+            return;
+        };
+        if find.query.is_empty() {
+            return;
+        }
+        let (query, regex) = (find.query.clone(), find.regex);
+        let Some(slot) = self.slot_mut() else {
+            return;
+        };
+        match slot.pane.with_terminal(|terminal| {
+            terminal::find(terminal.term_mut(), &query, regex, forward, from_top)
+        }) {
+            Ok(true) => {
+                let slot = self.slot_mut().expect("focused shell");
+                slot.pane.update_snapshot(&mut slot.snapshot);
+            }
+            Err(()) => {
+                if let Some(find) = &mut self.find {
+                    find.bad = true;
+                }
+            }
+            Ok(false) => {}
         }
     }
 
     /// Send input to the program, scrolling back to the bottom first like other terminals do.
     fn write(&mut self, bytes: Vec<u8>) {
-        if self.snapshot.display_offset != 0 {
+        let away = self
+            .slot()
+            .is_some_and(|slot| slot.snapshot.display_offset != 0);
+        if away {
             self.scroll(Scroll::Bottom);
         }
-        if let Some(pane) = &self.pane {
-            pane.write(bytes);
+        if let Some(slot) = self.slot() {
+            slot.pane.write(bytes);
         }
     }
 
     /// Move the view through the scrollback.
     fn scroll(&mut self, scroll: Scroll) {
-        if let Some(pane) = &self.pane {
-            pane.with_terminal(|terminal| terminal.term_mut().scroll_display(scroll));
-            pane.update_snapshot(&mut self.snapshot);
+        if let Some(slot) = self.slot_mut() {
+            slot.pane
+                .with_terminal(|terminal| terminal.term_mut().scroll_display(scroll));
+            slot.pane.update_snapshot(&mut slot.snapshot);
         }
     }
 
-    fn spawn(&mut self, tx: UnboundedSender<Message>) -> Task<Message> {
-        let output = Arc::new(AtomicU64::new(0));
+    fn slot(&self) -> Option<&Slot> {
+        self.slots.get(&self.desk.focused_id())
+    }
+
+    fn slot_mut(&mut self) -> Option<&mut Slot> {
+        let id = self.desk.focused_id();
+        self.slots.get_mut(&id)
+    }
+
+    fn focus_id(&mut self, id: u64) {
+        let pane = self
+            .desk
+            .tab()
+            .grid
+            .iter()
+            .find(|(_, slot)| **slot == id)
+            .map(|(pane, _)| *pane);
+        if let Some(pane) = pane {
+            self.desk.tab_mut().focus = pane;
+        }
+    }
+
+    /// The label on a tab: the user's name, else a remote host, else the program's
+    /// title, else the folder.
+    fn tab_label(&self, index: usize) -> String {
+        let tab = &self.desk.tabs[index];
+        if let Some(name) = &tab.name {
+            return name.clone();
+        }
+        let Some(id) = tab.grid.get(tab.focus).copied() else {
+            return "myterm".into();
+        };
+        let Some(slot) = self.slots.get(&id) else {
+            return "myterm".into();
+        };
+        if let Some(host) = &slot.host {
+            return host.clone();
+        }
+        if !slot.title.is_empty() && slot.title != "myterm" {
+            return slot.title.clone();
+        }
+        if let Some(name) = slot.cwd.as_ref().and_then(|path| path.file_name()) {
+            return name.to_string_lossy().into_owned();
+        }
+        "myterm".into()
+    }
+
+    fn start_shell(
+        &self,
+        tx: &UnboundedSender<Message>,
+        id: u64,
+        cwd: Option<PathBuf>,
+        output: Option<Arc<AtomicU64>>,
+    ) -> std::io::Result<Pane> {
         let sink: EventSink = {
-            let (tx, output) = (tx.clone(), output.clone());
+            let tx = tx.clone();
             Arc::new(move |event| {
-                output.fetch_add(1, Ordering::Relaxed);
-                // Unbounded, so core's reader thread never waits on the UI.
-                let _ = tx.unbounded_send(Message::Pane(event));
+                if let Some(output) = &output {
+                    output.fetch_add(1, Ordering::Relaxed);
+                }
+                let _ = tx.unbounded_send(Message::Pane(id, event));
             })
         };
-        match Pane::spawn(
+        Pane::spawn(
             PaneConfig {
                 program: self.config.shell.program.clone(),
-                size: self.size,
+                cwd,
+                size: PaneConfig::default().size,
                 scrollback_lines: self.config.terminal.scrollback_lines,
                 cursor: cursor_style(&self.config.cursor),
                 shell_integration: self.config.shell.integration,
                 ..PaneConfig::default()
             },
             sink,
-        ) {
-            Ok(pane) => {
-                self.pane = Some(pane);
-                self.share_palette();
-            }
+        )
+    }
+
+    fn insert_slot(&mut self, id: u64, pane: Pane, cwd: Option<PathBuf>) {
+        self.slots.insert(
+            id,
+            Slot {
+                pane,
+                snapshot: Snapshot::default(),
+                size: PaneConfig::default().size,
+                title: "myterm".into(),
+                cwd,
+                host: None,
+            },
+        );
+        self.share_palette();
+    }
+
+    fn spawn(&mut self, tx: UnboundedSender<Message>) -> Task<Message> {
+        let output = Arc::new(AtomicU64::new(0));
+        match self.start_shell(&tx, 1, None, Some(output.clone())) {
+            Ok(pane) => self.insert_slot(1, pane, None),
             Err(err) => {
                 tracing::error!("cannot start the shell: {err}");
                 return iced::exit();
@@ -437,46 +838,115 @@ impl App {
         Task::none()
     }
 
+    fn open_tab(&mut self) -> Task<Message> {
+        let cwd = self.slot().and_then(|slot| slot.cwd.clone());
+        let id = self.next_id;
+        self.next_id += 1;
+        let Some(tx) = self.events() else {
+            return Task::none();
+        };
+        match self.start_shell(&tx, id, cwd.clone(), None) {
+            Ok(pane) => {
+                self.insert_slot(id, pane, cwd);
+                self.desk.new_tab(id);
+            }
+            Err(err) => tracing::error!("cannot open a tab: {err}"),
+        }
+        Task::none()
+    }
+
+    fn open_split(&mut self, axis: Axis) -> Task<Message> {
+        let cwd = self.slot().and_then(|slot| slot.cwd.clone());
+        let id = self.next_id;
+        self.next_id += 1;
+        let Some(tx) = self.events() else {
+            return Task::none();
+        };
+        match self.start_shell(&tx, id, cwd.clone(), None) {
+            Ok(pane) => {
+                self.insert_slot(id, pane, cwd);
+                self.desk.split(axis, id);
+            }
+            Err(err) => tracing::error!("cannot split: {err}"),
+        }
+        Task::none()
+    }
+
+    fn close_tab(&mut self, index: usize) -> Task<Message> {
+        match self.desk.close_tab(index) {
+            layout::Closed::Tab(ids) => {
+                for id in ids {
+                    self.slots.remove(&id);
+                }
+                Task::none()
+            }
+            layout::Closed::Last => iced::exit(),
+            layout::Closed::Pane(_) => Task::none(),
+        }
+    }
+
+    fn close_focused(&mut self) -> Task<Message> {
+        match self.desk.close_focused() {
+            layout::Closed::Pane(id) => {
+                self.slots.remove(&id);
+                Task::none()
+            }
+            layout::Closed::Tab(ids) => {
+                for id in ids {
+                    self.slots.remove(&id);
+                }
+                Task::none()
+            }
+            layout::Closed::Last => iced::exit(),
+        }
+    }
+
+    fn shell_exited(&mut self, id: u64) -> Task<Message> {
+        self.focus_id(id);
+        self.close_focused()
+    }
+
+    /// The channel `new` created. Stored so later tabs can send on it.
+    fn events(&self) -> Option<UnboundedSender<Message>> {
+        INBOX_TX.lock().unwrap().clone()
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let padding = self.config.window.padding;
-        let terminal = container(terminal::View::new(
-            &self.snapshot,
-            self.size,
-            self.scale,
-            self.focused,
-            self.settings,
-            &self.look,
-        ))
-        .padding(Padding {
-            top: TITLE_BAR + padding,
-            ..Padding::new(padding)
-        })
-        .height(Fill);
-        let Some(error) = &self.error else {
-            return terminal.into();
-        };
-        // shortcut: plain red bar; style it with the theme's UI colors when tabs land (M4).
-        let theme = &self.look.theme;
-        let (bar, ink) = (theme.ansi[1], theme.background);
-        let bar = container(text(error).font(self.look.font).size(12))
-            .padding([4.0, padding])
-            .width(Fill)
-            .style(move |_| container::Style {
-                background: Some(rgb(bar).into()),
-                text_color: Some(rgb(ink)),
-                ..container::Style::default()
-            });
-        column![terminal, bar].into()
+        // The title strip holds the +, so the terminal starts under it.
+        let terminal = container(self.grid())
+            .padding(Padding::new(padding))
+            .height(Fill);
+        let mut parts = Vec::new();
+        parts.push(self.tab_bar());
+        if let Some(find) = &self.find {
+            parts.push(find_bar(find, padding));
+        }
+        parts.push(terminal.into());
+        if let Some(text) = &self.pending_paste {
+            parts.push(paste_bar(text, padding));
+        }
+        if let Some(error) = &self.error {
+            parts.push(notice(error, padding, &self.look));
+        }
+        column(parts).into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             Subscription::run(channel),
             keyboard::listen().filter_map(shortcut),
-            config::watch(self.config_path.clone()).map(Message::Config),
+            config::watch(self.config_path.clone()).map(|update| match update {
+                config::Update::Config(config) => Message::Config(config),
+                config::Update::Theme => Message::Theme,
+            }),
             iced::system::theme_changes().map(Message::SystemTheme),
         ];
-        if self.focused && self.snapshot.cursor.is_some_and(|cursor| cursor.blinking) {
+        let blinking = self.focused
+            && self
+                .slot()
+                .is_some_and(|slot| slot.snapshot.cursor.is_some_and(|cursor| cursor.blinking));
+        if blinking {
             subscriptions.push(Subscription::run(blink));
         }
         let waiting = self.latency.as_ref().is_some_and(bench::Latency::waiting);
@@ -490,17 +960,120 @@ impl App {
     }
 
     fn title(&self) -> String {
-        self.title.clone()
+        self.tab_label(self.desk.current)
+    }
+
+    fn grid(&self) -> Element<'_, Message> {
+        let dim = self.config.window.dim_inactive_panes;
+        let focus = self.desk.tab().focus;
+        pane_grid::PaneGrid::new(&self.desk.tab().grid, |pane, id, _maximized| {
+            let Some(slot) = self.slots.get(id) else {
+                return pane_grid::Content::new(text(""));
+            };
+            let active = pane == focus;
+            pane_grid::Content::new(terminal::View::new(
+                *id,
+                active,
+                dim && !active,
+                &slot.snapshot,
+                slot.size,
+                self.scale,
+                self.focused && active,
+                self.settings,
+                &self.look,
+            ))
+        })
+        .spacing(1)
+        .on_resize(8, Message::SplitResize)
+        .into()
+    }
+
+    fn tab_bar(&self) -> Element<'_, Message> {
+        let theme = &self.look.theme;
+        let (ink, quiet, chip) = (
+            rgb(theme.foreground),
+            rgb(theme.ansi[8]),
+            mix(theme.background, theme.foreground, 0.08),
+        );
+        let bar = mix(theme.background, theme.foreground, 0.045);
+        let mut tabs = self.tab_buttons(ink, quiet, chip);
+        tabs.push(tab_press("+", quiet, Message::Action(Action::NewTab)).into());
+        container(
+            row(tabs)
+                .spacing(2)
+                .align_y(iced::alignment::Vertical::Center),
+        )
+        .width(Fill)
+        .height(32)
+        // The traffic lights sit in the left of the merged title bar.
+        .padding(Padding {
+            left: 76.0,
+            right: 8.0,
+            ..Padding::ZERO
+        })
+        .style(move |_| container::Style {
+            background: Some(bar.into()),
+            ..container::Style::default()
+        })
+        .into()
+    }
+
+    fn tab_buttons(
+        &self,
+        ink: iced::Color,
+        quiet: iced::Color,
+        chip: iced::Color,
+    ) -> Vec<Element<'_, Message>> {
+        let mut tabs = Vec::new();
+        for index in 0..self.desk.tabs.len() {
+            let current = index == self.desk.current;
+            let label = self.tab_label(index);
+            let body: Element<_> = if current && self.renaming {
+                text_input("Name", &self.rename_text)
+                    .id(Id::new("rename"))
+                    .on_input(Message::RenameText)
+                    .on_submit(Message::RenameSubmit)
+                    .width(120)
+                    .into()
+            } else {
+                let color = if current { ink } else { quiet };
+                let mut items = vec![
+                    tab_press(label, color, Message::Action(Action::Tab(index as u8 + 1))).into(),
+                ];
+                if self.hover == Some(index) {
+                    items.push(tab_press("×", quiet, Message::CloseTab(index)).into());
+                }
+                row(items).spacing(2).into()
+            };
+            let fill = current.then_some(chip);
+            tabs.push(
+                mouse_area(
+                    container(body)
+                        .padding([3, 8])
+                        .style(move |_| container::Style {
+                            background: fill.map(Into::into),
+                            border: iced::border::rounded(6),
+                            ..container::Style::default()
+                        }),
+                )
+                .on_press(Message::TabDrag(index))
+                .on_enter(Message::TabHover(Some(index)))
+                .on_move(move |_| Message::TabEnter(index))
+                .on_release(Message::TabDrop)
+                .on_double_click(Message::Action(Action::Rename))
+                .into(),
+            );
+        }
+        tabs
     }
 
     fn style(&self, _theme: &iced::Theme) -> iced::theme::Style {
-        let named = |name| {
-            terminal::color(
-                AnsiColor::Named(name),
-                &self.snapshot.colors,
-                &self.look.theme,
-            )
-        };
+        let fallback = self.look.theme.colors();
+        let colors = self
+            .slot()
+            .map(|slot| slot.snapshot.colors)
+            .unwrap_or(fallback);
+        let named = |name| terminal::color(AnsiColor::Named(name), &colors, &self.look.theme);
         iced::theme::Style {
             background_color: named(NamedColor::Background),
             text_color: named(NamedColor::Foreground),
@@ -511,7 +1084,64 @@ impl App {
 fn settings(config: &Config) -> Settings {
     Settings {
         option_as_meta: config.terminal.option_as_meta,
+        copy_on_select: config.terminal.copy_on_select,
+        confirm_multiline_paste: config.terminal.confirm_multiline_paste,
     }
+}
+
+fn find_bar(find: &Find, padding: f32) -> Element<'_, Message> {
+    let input = text_input("Find", &find.query)
+        .id(Id::new("find"))
+        .on_input(Message::FindQuery)
+        .on_submit(Message::FindStep(true))
+        .padding(4)
+        .width(Fill);
+    let mark = if find.regex { ".*" } else { "abc" };
+    let mut items = vec![
+        input.into(),
+        button(text(mark)).on_press(Message::FindRegex).into(),
+        button(text("Next"))
+            .on_press(Message::FindStep(true))
+            .into(),
+        button(text("Previous"))
+            .on_press(Message::FindStep(false))
+            .into(),
+    ];
+    if find.bad {
+        items.push(text("bad regex").size(12).into());
+    }
+    row(items).padding([4.0, padding]).spacing(6).into()
+}
+
+fn paste_bar(body: &str, padding: f32) -> Element<'_, Message> {
+    let n = body
+        .split('\n')
+        .filter(|line| !line.is_empty())
+        .count()
+        .max(1);
+    let word = if n == 1 { "line" } else { "lines" };
+    row![
+        text(format!("Paste {n} {word}?")),
+        button(text("Paste")).on_press(Message::PasteAnswer(true)),
+        button(text("Cancel")).on_press(Message::PasteAnswer(false)),
+    ]
+    .padding([4.0, padding])
+    .spacing(8)
+    .into()
+}
+
+/// A one-line notice. shortcut: plain red bar; style it with the theme when tabs land (M4).
+fn notice<'a>(error: &'a str, padding: f32, look: &'a Look) -> Element<'a, Message> {
+    let (bar, ink) = (look.theme.ansi[1], look.theme.background);
+    container(text(error).font(look.font).size(12))
+        .padding([4.0, padding])
+        .width(Fill)
+        .style(move |_| container::Style {
+            background: Some(rgb(bar).into()),
+            text_color: Some(rgb(ink)),
+            ..container::Style::default()
+        })
+        .into()
 }
 
 /// The font `config` asks for, `zoom` points larger; the theme is picked by `select_theme`.
@@ -520,7 +1150,7 @@ fn look(config: &Config, zoom: f32) -> Look {
     let family: &'static str = Box::leak(config.font.family.clone().into_boxed_str());
     Look {
         font: terminal::font(family),
-        font_size: (config.font.size + zoom).clamp(FONT_SIZES.0, FONT_SIZES.1),
+        font_size: (config.font.size + zoom).clamp(config::FONT_SIZES.0, config::FONT_SIZES.1),
         line_height: config.font.line_height,
         theme: Theme::default(),
         cursor_on: true,
@@ -529,6 +1159,36 @@ fn look(config: &Config, zoom: f32) -> Look {
 
 fn rgb(c: myterm_core::alacritty_terminal::vte::ansi::Rgb) -> iced::Color {
     iced::Color::from_rgb8(c.r, c.g, c.b)
+}
+
+/// `toward` mixed into `from` by `amount` (0 is `from`, 1 is `toward`).
+fn mix(
+    from: myterm_core::alacritty_terminal::vte::ansi::Rgb,
+    toward: myterm_core::alacritty_terminal::vte::ansi::Rgb,
+    amount: f32,
+) -> iced::Color {
+    let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount) / 255.0;
+    iced::Color::from_rgb(
+        channel(from.r, toward.r),
+        channel(from.g, toward.g),
+        channel(from.b, toward.b),
+    )
+}
+
+/// A borderless tab control in `color`.
+fn tab_press<'a>(
+    label: impl iced::widget::text::IntoFragment<'a>,
+    color: iced::Color,
+    message: Message,
+) -> iced::widget::Button<'a, Message> {
+    button(text(label).size(13))
+        .padding([2, 4])
+        .style(move |_theme, _status| button::Style {
+            text_color: color,
+            background: None,
+            ..button::Style::default()
+        })
+        .on_press(message)
 }
 
 fn cursor_style(cursor: &config::Cursor) -> CursorStyle {
@@ -548,10 +1208,37 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
         return None;
     };
+    if !modifiers.command() {
+        return None;
+    }
+    if modifiers.alt() {
+        let direction = match key.as_ref() {
+            keyboard::Key::Named(Named::ArrowLeft) => Direction::Left,
+            keyboard::Key::Named(Named::ArrowRight) => Direction::Right,
+            keyboard::Key::Named(Named::ArrowUp) => Direction::Up,
+            keyboard::Key::Named(Named::ArrowDown) => Direction::Down,
+            _ => return None,
+        };
+        return Some(Message::Action(Action::Focus(direction)));
+    }
+    if modifiers.shift() && matches!(key.as_ref(), keyboard::Key::Named(Named::Enter)) {
+        return Some(Message::Action(Action::ZoomPane));
+    }
     let keyboard::Key::Character(c) = key.as_ref() else {
         return None;
     };
     let action = match c {
+        "t" if !modifiers.shift() => Action::NewTab,
+        "w" if !modifiers.shift() => Action::Close,
+        "d" if modifiers.shift() => Action::SplitDown,
+        "d" => Action::SplitRight,
+        "[" if modifiers.shift() => Action::TabPrev,
+        "]" if modifiers.shift() => Action::TabNext,
+        "r" if modifiers.shift() => Action::Rename,
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => Action::Tab(c.as_bytes()[0] - b'0'),
+        "c" if !modifiers.shift() => Action::Copy,
+        "v" if !modifiers.shift() => Action::Paste,
+        "f" if !modifiers.shift() && !modifiers.alt() => Action::Find,
         "=" | "+" => Action::ZoomIn,
         "-" => Action::ZoomOut,
         "0" => Action::ZoomReset,
@@ -582,6 +1269,20 @@ fn ticks(message: fn() -> Message, period: Duration) -> impl Stream<Item = Messa
 
 /// The receiving end of the app's channel, until [`channel`] takes it.
 static INBOX: Mutex<Option<UnboundedReceiver<Message>>> = Mutex::new(None);
+/// Kept so a new tab or split can send pane events on the same channel.
+static INBOX_TX: Mutex<Option<UnboundedSender<Message>>> = Mutex::new(None);
+
+fn local_host() -> Option<String> {
+    use std::sync::OnceLock;
+    static NAME: OnceLock<Option<String>> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let out = std::process::Command::new("/bin/hostname").output().ok()?;
+        String::from_utf8(out.stdout)
+            .ok()
+            .map(|name| name.trim().to_owned())
+    })
+    .clone()
+}
 
 /// The channel into the app: the pane's event sink and the script runner send through
 /// it, from before the window exists. No polling: idle means asleep.
@@ -614,5 +1315,13 @@ mod tests {
         assert_eq!(parsed.screenshot, Some(PathBuf::from("out.png")));
         assert!(args(&["--screenshot"]).is_err());
         assert!(args(&["--script", "/nonexistent/script.txt"]).is_err());
+        assert!(parsed.unattended());
+        assert!(args(&["--bench-latency"]).unwrap().unattended());
+        assert!(!args(&["--focused"]).unwrap().unattended());
+        let scripted = Args {
+            script: vec![script::Step::Sleep(Duration::from_millis(1))],
+            ..Args::default()
+        };
+        assert!(scripted.unattended());
     }
 }

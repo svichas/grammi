@@ -27,29 +27,57 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 - [x] Budgets measured (below); startup over budget, profiling scheduled for M2
 - [x] Fixed an `alacritty_terminal` crash with a scroll region while scrolled back (DECISIONS D8)
 
-### M2 status (2026-12-18, paused at the usage limit)
-- Done and merged: config types plus live reload (notify 8, one-line errors in a red bar, clamping, `MYTERM_CONFIG`); themes (tuned dark/light, `auto`, user theme files, palette shared for OSC queries); bundled JetBrains Mono; zoom (Cmd+=/-/0, script `action`); cursor style and blink; padding; `--focused`; startup 364 → ~200 ms (D10); `--bench-latency` (median 0.5 ms, max ≈ 1 frame).
-- In progress: the fonts agent's branch `worktree-agent-a72eb37d8d16eb752`, stopped before reporting. Its worktree may hold uncommitted work: review it, finish or redo family fallback to Menlo (`terminal::font`), 1-physical-pixel strokes and Retina snapping, zoom without a wrong-size frame, Powerline glyphs, and draw/frame timings.
-- Left for M2: live reload of theme files (watch `themes/`, D12 note); move `FONT_SIZES` into config; set workspace `rust-version` to iced's 1.88; re-measure all budgets on an idle machine; the M2 checkpoint (summary, budgets, ≤ 10 smoke tests; ask again about a native toolchain and tmux/htop/fzf).
+### M2 status (2026-12-18)
+- Done: config plus live reload; themes (`auto`, user files, and saving a file in `themes/` reloads it, D14); bundled JetBrains Mono with Menlo when the configured family is missing, Apple Color Emoji via cosmic-text (D13); 1-physical-pixel strokes, snapped row height, Powerline arrows; zoom remeasures before the paint; cursor, blink, padding, `--focused`. `FONT_SIZES` lives in `config`. Workspace `rust-version` is 1.88 (D15).
+- The fonts agent's worktree was reviewed and its renderer ported. Nothing was merged from that branch; the worktree can be deleted.
+- `--bench-startup`, `--bench-latency`, `--screenshot` and `--script` keep the window hidden. A normal launch still shows it.
+- Draw CPU (`myterm::render`, building quads and text, not the GPU): about 0.3 ms for a full screen of text, on x86_64 under Rosetta.
+- Budgets were re-run, but the machine was busy (load ~11), so they do not replace an idle measurement. See the table. Still to ask: a native arm64 toolchain (D2), and installing tmux, htop and fzf for the M1 checks.
 
 ## M2 Look and feel (human checkpoint)
-- [ ] Fonts with fallback (JetBrains Mono bundled, Menlo, Apple Color Emoji)
-- [ ] Auto light/dark themes, user theme files
-- [ ] Config file with live reload; Cmd+, opens it
-- [ ] Padding, cursor styles + blink, merged title bar, Retina crispness, font zoom
+- [x] Fonts with fallback (JetBrains Mono bundled, Menlo, Apple Color Emoji)
+- [x] Auto light/dark themes, user theme files
+- [x] Config file with live reload; Cmd+, opens it
+- [x] Padding, cursor styles + blink, merged title bar, Retina crispness, font zoom
+
+Waiting on the human. Smoke tests, at most 10:
+
+1. Launch `myterm`. The prompt is JetBrains Mono, and the theme follows macOS light/dark.
+2. Run `ls`, then `vim` and `less`. Quit both.
+3. Cmd+=, Cmd+-, Cmd+0. The grid stays aligned after each zoom.
+4. In the config, set `font.family` to a name that is not installed and save. Text switches to Menlo.
+5. `printf '──│┌┐  😀 中\n'`. Lines meet, the arrows fill their cells, emoji and 中 stay two cells wide.
+6. Save `config.toml` with a bad line. One red error line. Fix it and the bar goes away.
+7. With `theme.name` set to a file in `themes/`, edit that file and save. Colors update without restarting.
+8. Cmd+, opens the config.
+9. Set `cursor.style` and `cursor.blink` and save. The cursor follows.
+10. Leave it idle. Activity Monitor should show about 0% CPU.
 
 ## M3 Selection, clipboard, search, links
-- [ ] Drag, double-click word, triple-click line, Option-drag block selection
-- [ ] Cmd+C / Cmd+V, copy-on-select, bracketed paste, multi-line paste confirm
-- [ ] OSC 52 clipboard
-- [ ] OSC 8 hyperlinks and detected URLs, Cmd+click
-- [ ] Cmd+F search with regex toggle
+- [x] Drag, double-click word, triple-click line, Option-drag block selection
+- [x] Cmd+C / Cmd+V, copy-on-select, bracketed paste, multi-line paste confirm
+- [x] OSC 52 clipboard (copy only, D16)
+- [x] OSC 8 hyperlinks and detected URLs, Cmd+click
+- [x] Cmd+F search with regex toggle
 
 ## M4 Tabs and splits (human checkpoint)
-- [ ] Tabs: new, close, switch, reorder; hidden with one tab; close on hover
-- [ ] Auto titles (program, folder, SSH host); rename
-- [ ] Splits: right/down, focus movement, drag to resize, zoom; dim inactive panes
-- [ ] New tab/pane opens in the current pane's folder (OSC 7)
+- [x] Tabs: new, close, switch, reorder; bar always visible; close on hover
+- [x] Auto titles (program title, folder, remote host); rename
+- [x] Splits: right/down, focus movement, drag to resize, zoom; dim inactive panes
+- [x] New tab/pane opens in the current pane's folder once OSC 7 arrives (D17). zsh does not send it until M5
+
+Waiting on the human. Smoke tests, at most 10:
+
+1. Cmd+T opens a second tab. The bar is hidden again after you close back to one.
+2. Cmd+1 and Cmd+2 switch tabs. Cmd+Shift+[ and Cmd+Shift+] cycle.
+3. Drag a tab onto the other. They swap.
+4. Hover a tab. × closes that tab.
+5. Cmd+D splits right. Cmd+Shift+D splits down. Drag the divider.
+6. Click a pane to focus it. The other one dims. Cmd+Option+arrows move focus.
+7. Cmd+Shift+Enter zooms the focused pane, and again restores the split.
+8. Cmd+W closes the focused pane, or the tab when it is the last pane.
+9. Cmd+Shift+R renames the tab. Double-click does the same.
+10. `printf '\e]7;file://localhost/tmp\a'`. A new tab started after that opens in `/tmp`.
 
 ## M5 Shell integration and palette
 - [ ] ZDOTDIR shims, OSC 133/7 hooks (oh-my-zsh, Powerlevel10k, starship)
@@ -71,9 +99,9 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 
 | Metric | Target | Latest |
 |---|---|---|
-| Launch to first prompt (warm) | ≤ 150 ms | M1: mean 364 ms, min 302 ms (`scripts/bench-startup.sh`, empty zsh config). Over budget. Clean `zsh -l -i` alone is 50 ms, the system-font scan 15 ms; the other ~250 ms are not profiled yet |
-| Idle memory, 1 tab | ≤ 80 MB RSS | M1: 54 MB RSS, 41 MB footprint (`scripts/bench-memory.sh`) |
+| Launch to first prompt (warm) | ≤ 150 ms | Over budget. D10, machine under load: mean ~200 ms. Re-run 2026-12-18 while load was ~11: mean 448 ms, min 278 ms. Idle remeasure still open. The rest is winit plus wgpu under Rosetta (D2, D10) |
+| Idle memory, 1 tab | ≤ 80 MB RSS | 58 MB RSS, 42 MB footprint (`scripts/bench-memory.sh`, 2026-12-18). Within budget |
 | Each extra tab | ≤ 10 MB | needs tabs (M4) |
-| Idle CPU | ~0% | M1: 0.0% |
-| Keypress to pixels | ≤ 1 frame | not measured yet |
-| `cat` 100 MB file | responsive, ≤ 2× Alacritty | M1: 103 MB/s end to end, peak 83 MB RSS (`scripts/bench-throughput.sh`); parser alone 113–148 MB/s (criterion). Alacritty not installed, so no ratio yet |
+| Idle CPU | ~0% | 0.0% (same run) |
+| Keypress to pixels | ≤ 1 frame | D10: median 0.5 ms. Re-run on the busy machine: median 1.5–1.7 ms, max 12–32 ms. Median is inside one frame; the max is not, and the machine was not idle |
+| `cat` 100 MB file | responsive, ≤ 2× Alacritty | 102 MB/s, then 208 MB/s on the next pass (`scripts/bench-throughput.sh`). Both on the busy machine. Alacritty is not installed, so no ratio yet |

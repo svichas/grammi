@@ -8,7 +8,7 @@ use iced::{Event, Size, mouse};
 use myterm_core::Snapshot;
 use myterm_core::alacritty_terminal::term::TermMode;
 
-use super::{keys, mouse_report};
+use super::{keys, link, mouse_report, select};
 use crate::config::OptionAsMeta;
 use crate::{Message, Settings};
 
@@ -24,6 +24,10 @@ pub struct State {
     cell: Option<(usize, usize)>,
     /// Wheel movement not sent yet, in columns and lines: trackpad pixels add up.
     scroll: (f32, f32),
+    /// The button is down and the drag is a selection.
+    selecting: bool,
+    /// The last click of a double- or triple-click run.
+    click: Option<select::Click>,
 }
 
 impl State {
@@ -121,6 +125,31 @@ fn mouse(
     // Shift skips reporting: it is kept for selection (M3).
     let reporting = mode.intersects(TermMode::MOUSE_MODE) && !mods.shift();
     let bytes = match event {
+        // Cmd+click opens a link and does not select or report the click.
+        mouse::Event::ButtonPressed(mouse::Button::Left)
+            if state.modifiers.command() && over.is_some() =>
+        {
+            return Some(Message::Link(at(over.unwrap())));
+        }
+        mouse::Event::ButtonPressed(mouse::Button::Left) if !reporting && over.is_some() => {
+            let cell = at(over.unwrap());
+            let (clicks, last) = select::clicks(state.click, cell);
+            state.click = Some(last);
+            state.selecting = true;
+            let block = state.modifiers.alt();
+            return Some(Message::Select(select::Select::Begin {
+                cell,
+                clicks,
+                block,
+            }));
+        }
+        mouse::Event::CursorMoved { position } if state.selecting => {
+            return Some(Message::Select(select::Select::To(at(position))));
+        }
+        mouse::Event::ButtonReleased(mouse::Button::Left) if state.selecting => {
+            state.selecting = false;
+            return Some(Message::Select(select::Select::End));
+        }
         mouse::Event::ButtonPressed(button) if reporting => {
             let (code, cell) = (button_code(button)?, at(over?));
             (state.button, state.cell) = (Some(code), Some(cell));
@@ -197,10 +226,26 @@ pub fn mouse_interaction(
     snapshot: &Snapshot,
     layout: Layout<'_>,
     cursor: mouse::Cursor,
+    cell: Size,
+    state: &State,
 ) -> mouse::Interaction {
-    if !cursor.is_over(layout.bounds()) {
-        mouse::Interaction::None
-    } else if snapshot.mode.intersects(TermMode::MOUSE_MODE) {
+    let Some(position) = cursor.position_over(layout.bounds()) else {
+        return mouse::Interaction::None;
+    };
+    if state.modifiers.command() {
+        let at = mouse_report::cell_at(
+            position,
+            layout.position(),
+            cell,
+            snapshot.cols,
+            snapshot.rows.len(),
+        );
+        let row = snapshot.rows.get(at.1).map(Vec::as_slice).unwrap_or(&[]);
+        if link::at(row, at.0).is_some() {
+            return mouse::Interaction::Pointer;
+        }
+    }
+    if snapshot.mode.intersects(TermMode::MOUSE_MODE) && !state.modifiers.shift() {
         mouse::Interaction::Idle
     } else {
         mouse::Interaction::Text
@@ -265,6 +310,7 @@ mod tests {
                 .map(|message| match message {
                     Message::Input(bytes) => text(bytes),
                     Message::Scroll(lines) => format!("scroll {lines}"),
+                    Message::Select(_) => "select".into(),
                     _ => "other".into(),
                 })
                 .collect()
@@ -431,10 +477,11 @@ mod tests {
     fn shift_and_plain_mode_skip_reporting() {
         let mut t = Term::new(TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE);
         t.send(modifiers(Modifiers::SHIFT));
-        assert_eq!(t.send(button(true, mouse::Button::Left)), NOTHING);
-        assert_eq!(t.send(button(false, mouse::Button::Left)), NOTHING);
+        // Shift keeps the click for selection instead of reporting it.
+        assert_eq!(t.send(button(true, mouse::Button::Left)), ["select"]);
+        assert_eq!(t.send(button(false, mouse::Button::Left)), ["select"]);
         let mut t = Term::new(TermMode::empty());
-        assert_eq!(t.send(button(true, mouse::Button::Left)), NOTHING);
+        assert_eq!(t.send(button(true, mouse::Button::Left)), ["select"]);
     }
 
     #[test]
@@ -446,7 +493,13 @@ mod tests {
                 mode,
                 ..Snapshot::default()
             };
-            mouse_interaction(&snapshot, Layout::new(&node), cursor)
+            mouse_interaction(
+                &snapshot,
+                Layout::new(&node),
+                cursor,
+                CELL,
+                &State::default(),
+            )
         };
         assert_eq!(pointer(TermMode::empty(), over), mouse::Interaction::Text);
         assert_eq!(
