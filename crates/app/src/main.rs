@@ -82,6 +82,8 @@ struct App {
     size: PaneSize,
     scale: f32,
     title: String,
+    /// The window has keyboard focus.
+    focused: bool,
     /// `--bench-startup`: shell output reached the snapshot, so the next frame ends the run.
     has_output: bool,
 }
@@ -93,6 +95,8 @@ enum Message {
     Input(Vec<u8>),
     Resize(PaneSize),
     Scale(f32),
+    /// The window gained (`true`) or lost keyboard focus.
+    Focused(bool),
     /// `--script` typed everything and the output settled.
     ScriptDone,
     Frame,
@@ -107,6 +111,7 @@ impl App {
             size: PaneConfig::default().size,
             scale: 1.0,
             title: "myterm".into(),
+            focused: true,
             has_output: false,
         };
         (
@@ -149,6 +154,7 @@ impl App {
                 }
             }
             Message::Scale(scale) => self.scale = scale,
+            Message::Focused(focused) => self.focused = focused,
             Message::ScriptDone => {
                 if let Some(path) = self.args.screenshot.clone() {
                     return window::latest()
@@ -196,12 +202,17 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        container(terminal::View::new(&self.snapshot, self.size, self.scale))
-            .padding(Padding {
-                top: TITLE_BAR + PADDING,
-                ..Padding::new(PADDING)
-            })
-            .into()
+        container(terminal::View::new(
+            &self.snapshot,
+            self.size,
+            self.scale,
+            self.focused,
+        ))
+        .padding(Padding {
+            top: TITLE_BAR + PADDING,
+            ..Padding::new(PADDING)
+        })
+        .into()
     }
 
     fn subscription(&self) -> Subscription<Message> {

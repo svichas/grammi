@@ -1,38 +1,21 @@
-//! The terminal widget: draws a [`Snapshot`] and turns key presses and size
-//! changes into [`Message`]s.
-//!
-//! It draws with `fill_quad` / `fill_text` instead of a `canvas::Cache`. Nearly
-//! every redraw follows a snapshot change (output, or the echo of a key), so a
-//! whole-screen cache would be rebuilt almost every frame for nothing. Drawing
-//! directly skips path tessellation (quads are instanced) and still reuses work
-//! across frames: the text pipeline caches shaped text by content and font.
+//! The terminal widget: draws a [`Snapshot`] (`render`) and turns input
+//! (`input`) and size changes into [`Message`]s.
 
 mod colors;
+mod input;
 mod keys;
-
-use std::ops::Range;
+mod render;
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::renderer::{self, Quad, Renderer as _};
-use iced::advanced::text::{self, Paragraph as _, Renderer as _};
+use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
-use iced::alignment::Vertical;
-use iced::font::{Style, Weight};
-use iced::{Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size};
-use iced::{Theme, keyboard, mouse, window};
-use myterm_core::alacritty_terminal::term::cell::Flags;
-use myterm_core::alacritty_terminal::vte::ansi::{self, CursorShape, NamedColor};
+use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, mouse, window};
 use myterm_core::{PaneSize, Snapshot};
 
 pub use colors::resolve as color;
 
 use crate::Message;
-
-// shortcut: fixed font, size and line height; bundled JetBrains Mono, config and zoom come in M2.
-const FONT: Font = Font::with_name("Menlo");
-const FONT_SIZE: f32 = 14.0;
-const LINE_HEIGHT: f32 = 1.2;
 
 pub struct View<'a> {
     snapshot: &'a Snapshot,
@@ -40,20 +23,26 @@ pub struct View<'a> {
     size: PaneSize,
     /// Window scale factor, for the cell size in physical pixels.
     scale: f32,
+    /// The window has keyboard focus.
+    focused: bool,
 }
 
 impl<'a> View<'a> {
-    pub fn new(snapshot: &'a Snapshot, size: PaneSize, scale: f32) -> Self {
+    pub fn new(snapshot: &'a Snapshot, size: PaneSize, scale: f32, focused: bool) -> Self {
         Self {
             snapshot,
             size,
             scale,
+            focused,
         }
     }
 }
 
-/// Widget state: one cell in logical pixels, measured once from the font.
-struct CellSize(Size);
+/// Widget state: one cell in logical pixels, measured once from the font, and input state.
+struct State {
+    cell: Size,
+    input: input::State,
+}
 
 impl Widget<Message, Theme, Renderer> for View<'_> {
     fn size(&self) -> Size<Length> {
@@ -61,12 +50,14 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
     }
 
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<CellSize>()
+        tree::Tag::of::<State>()
     }
 
     fn state(&self) -> tree::State {
-        let m = <Renderer as text::Renderer>::Paragraph::with_text(text("m", FONT));
-        tree::State::new(CellSize(m.min_bounds()))
+        tree::State::new(State {
+            cell: render::measure_cell(),
+            input: input::State::default(),
+        })
     }
 
     fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
@@ -78,34 +69,33 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
         tree: &mut Tree,
         event: &Event,
         layout: Layout<'_>,
-        _cursor: mouse::Cursor,
+        cursor: mouse::Cursor,
         _renderer: &Renderer,
         _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
-        let CellSize(cell) = tree.state.downcast_ref();
-        let size = grid_size(layout.bounds().size(), *cell, self.scale);
+        let state = tree.state.downcast_mut::<State>();
+        let size = grid_size(layout.bounds().size(), state.cell, self.scale);
         if size != self.size {
             shell.publish(Message::Resize(size));
         }
         match event {
-            // shortcut: the only pane always has focus; track focus per pane with splits in M4.
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key,
-                modifiers,
-                text,
-                ..
-            }) => {
-                let mode = self.snapshot.mode;
-                if let Some(bytes) = keys::encode(key, *modifiers, text.as_deref(), mode) {
-                    shell.publish(Message::Input(bytes));
-                    shell.capture_event();
-                }
-            }
             Event::Window(window::Event::Rescaled(scale)) => shell.publish(Message::Scale(*scale)),
+            Event::Window(window::Event::Focused) => shell.publish(Message::Focused(true)),
+            Event::Window(window::Event::Unfocused) => shell.publish(Message::Focused(false)),
             _ => {}
         }
+        let cell = state.cell;
+        input::update(
+            &mut state.input,
+            self.snapshot,
+            event,
+            layout,
+            cursor,
+            cell,
+            shell,
+        );
     }
 
     fn draw(
@@ -118,98 +108,20 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
-        let CellSize(cell) = tree.state.downcast_ref();
-        let bounds = layout.bounds();
-        let colors = &self.snapshot.colors;
-        let named = |name| color(ansi::Color::Named(name), colors);
-        let (default_bg, cursor_color) = (named(NamedColor::Background), named(NamedColor::Cursor));
-        // shortcut: every visible cursor shape draws as a block; add beam/underline when programs or config need them.
-        let cursor = self
-            .snapshot
-            .cursor
-            .filter(|c| c.shape != CursorShape::Hidden);
-        let fill = |renderer: &mut Renderer, cols: Range<usize>, y: f32, color: Color| {
-            let x = bounds.x + cols.start as f32 * cell.width;
-            let size = Size::new(cols.len() as f32 * cell.width, cell.height);
-            let quad = Quad {
-                bounds: Rectangle::new(Point::new(x, y), size),
-                ..Quad::default()
-            };
-            renderer.fill_quad(quad, color);
-        };
-
-        for (row, cells) in self.snapshot.rows.iter().enumerate() {
-            let y = bounds.y + row as f32 * cell.height;
-            // Background run not drawn yet: first column and color.
-            let mut run: Option<(usize, Color)> = None;
-            for (col, c) in cells.iter().enumerate() {
-                let (mut fg, mut bg) = (color(c.fg, colors), color(c.bg, colors));
-                if c.flags.contains(Flags::INVERSE) {
-                    (fg, bg) = (bg, fg);
-                }
-                if cursor.is_some_and(|k| (k.row, k.col) == (row, col)) {
-                    (fg, bg) = (bg, cursor_color);
-                }
-                let bg = (bg != default_bg).then_some(bg);
-                if run.map(|(_, color)| color) != bg {
-                    if let Some((start, color)) = run {
-                        fill(renderer, start..col, y, color);
-                    }
-                    run = bg.map(|color| (col, color));
-                }
-
-                let skip =
-                    Flags::HIDDEN | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
-                // alacritty keeps a literal '\t' where a tab started, so copies keep the tab.
-                if c.c == ' ' || c.c == '\t' || c.flags.intersects(skip) {
-                    continue;
-                }
-                let mut content = c.c.to_string();
-                content.extend(c.zerowidth().into_iter().flatten());
-                let mut font = FONT;
-                if c.flags.contains(Flags::BOLD) {
-                    font.weight = Weight::Bold;
-                }
-                if c.flags.contains(Flags::ITALIC) {
-                    font.style = Style::Italic;
-                }
-                if c.flags.contains(Flags::DIM) {
-                    fg = fg.scale_alpha(0.66);
-                }
-                // shortcut: one text item per cell; batch ASCII runs per row if M7 profiling shows text prep is hot.
-                renderer.fill_text(
-                    text(content, font),
-                    Point::new(bounds.x + col as f32 * cell.width, y),
-                    fg,
-                    bounds,
-                );
-            }
-            if let Some((start, color)) = run {
-                fill(renderer, start..cells.len(), y, color);
-            }
-        }
+        let state = tree.state.downcast_ref::<State>();
+        render::draw(
+            renderer,
+            layout.bounds(),
+            state.cell,
+            self.snapshot,
+            self.focused,
+        );
     }
 }
 
 impl<'a> From<View<'a>> for Element<'a, Message> {
     fn from(view: View<'a>) -> Self {
         Element::new(view)
-    }
-}
-
-/// Text for one cell. Unbounded: left/top-aligned text ignores bounds, and one
-/// bounds value lets the text cache share a glyph's shaping across all cells.
-fn text<T>(content: T, font: Font) -> text::Text<T> {
-    text::Text {
-        content,
-        bounds: Size::INFINITE,
-        size: Pixels(FONT_SIZE),
-        line_height: LINE_HEIGHT.into(),
-        font,
-        align_x: text::Alignment::Left,
-        align_y: Vertical::Top,
-        shaping: text::Shaping::Auto,
-        wrapping: text::Wrapping::None,
     }
 }
 
