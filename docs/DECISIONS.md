@@ -40,3 +40,9 @@ Timestamps for each phase (x86_64 under Rosetta, warm): process to `boot` ~50 ms
 - `--bench-startup` exits with `process::exit` on the first frame with shell output, so hyperfine times launch to the first prompt drawn and not the teardown.
 - Result: mean 364 ms → ~200 ms (hyperfine, 20 runs, machine under load). The rest is winit/AppKit plus wgpu/Metal setup, all running translated under Rosetta.
 - Proposal: keep the 150 ms target, and measure it on a native arm64 toolchain (rustup), which is still pending (D2). If a native build still misses it, profile the wgpu setup (adapter and device request, pipeline compilation) before changing the number.
+
+## D11. Themes; dim text fades toward the background (2026-12-18)
+- The built-in `dark` is the M1 palette, which already met the contrast floors. `light` is new: the same hues, deepened to read on #f7f8fa. Tests enforce WCAG floors on both: foreground ≥ 7, ANSI colors and cursor ≥ 4.5, bright black ≥ 3 and quieter than the foreground. Exempt are the colors meant to match the background: black on dark, white and bright white on light.
+- `auto` follows macOS (`Light` → light, `Dark` or unknown → dark). Any other name is `<config dir>/themes/<name>.toml` (`[normal]`/`[bright]` tables, `#rrggbb`, optional `cursor`). The example `assets/themes/gruvbox-dark.toml` is Gruvbox Dark (MIT). Errors are one line with a line number, for the error bar.
+- Dim (SGR 2) moves a color a third of the way toward the background, as kitty, iTerm2 and Ghostty do, instead of darkening it toward black as Alacritty does. Darkening made dim text *darker* than normal text on the light theme. Dim bright colors fade too, instead of turning into the normal colors.
+- The theme's colors go to the core with `Terminal::set_palette`, so OSC 4/10/11 queries (vim's background detection, for example) get the theme's real colors.

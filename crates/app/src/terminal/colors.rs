@@ -12,7 +12,6 @@ const DIM: f32 = 0.66;
 impl Theme {
     /// The theme's 256 indexed colors, foreground, background and cursor, for answering
     /// OSC 4/10/11/12 queries.
-    #[allow(dead_code)] // main.rs passes it to `Terminal::set_palette`
     pub fn colors(&self) -> Colors {
         let mut colors = Colors::default();
         for i in 0..=NamedColor::Cursor as usize {

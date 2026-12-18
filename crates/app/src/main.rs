@@ -261,6 +261,15 @@ impl App {
                 self.error = Some(err);
             }
         }
+        self.share_palette();
+    }
+
+    /// Give the pane the theme's colors, so programs that ask (OSC 4/10/11) get them.
+    fn share_palette(&self) {
+        if let Some(pane) = &self.pane {
+            let colors = self.look.theme.colors();
+            pane.with_terminal(|terminal| terminal.set_palette(colors));
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -413,7 +422,10 @@ impl App {
             },
             sink,
         ) {
-            Ok(pane) => self.pane = Some(pane),
+            Ok(pane) => {
+                self.pane = Some(pane);
+                self.share_palette();
+            }
             Err(err) => {
                 tracing::error!("cannot start the shell: {err}");
                 return iced::exit();
