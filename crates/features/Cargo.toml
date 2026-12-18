@@ -1,6 +1,6 @@
 [package]
 name = "myterm-features"
-description = "Command index, history import, fuzzy search, snippets and SSH hosts for myterm."
+description = "Command index, history import, fuzzy search, snippets, SSH hosts and git status for myterm."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

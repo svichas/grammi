@@ -114,6 +114,19 @@ Smoke tests, at most 10:
 5. On a server, source `shell/remote.zsh` from `~/.zshrc`. A new local tab after `cd` there opens in that directory, and a failed command shows the mark.
 6. From vim on that server, copy a line. It lands on the macOS clipboard.
 
+## Git (added on request, 2026-12-18)
+- [x] Branch, `*` for changes and `↑n ↓n` at the right of the title strip, for the focused pane (D20)
+- [x] Cmd+K lists the other local branches as `git switch <branch>` (inserted, not run)
+
+Needs shell integration (OSC 7), so nothing shows with `shell.integration = false` or in a remote pane.
+
+Smoke tests:
+
+1. `cd` into a repository. The branch appears at the top right. `cd ~` and it goes.
+2. `touch x`. The branch gains `*`. `rm x` and it is gone at the next prompt.
+3. `git switch -c try`. The label follows.
+4. Cmd+K, type part of another branch's name, Enter. `git switch <branch>` is typed and not run.
+
 ## M7 Performance and polish (human checkpoint)
 - [ ] Every budget measured; hot paths profiled
 - [ ] `.app` bundle with `cargo-bundle` (icon, Info.plist)

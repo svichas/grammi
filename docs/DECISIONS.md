@@ -80,3 +80,10 @@ Named `Host` lines in `~/.ssh/config` are read, not written. Patterns (`*`, `?`,
 
 ## D17. Tabs hold a pane grid; OSC 7 sets the folder for the next shell (2026-12-18)
 A tab is an iced `pane_grid`. Cmd+D splits right, Cmd+Shift+D splits down, and dragging a divider resizes. Cmd+Shift+Enter zooms the focused pane. The tab bar is always visible. The active tab is a soft chip in the theme colors, and a tab's close button shows while the pointer is on it. A new shell starts in the focused pane's directory once OSC 7 has reported it (`file://host/path`, percent-decoded). Until the shell integration in M5, zsh does not send OSC 7, so a new tab still starts in the home directory. The tab's title is the user's name if they set one, else a remote host, else the program's OSC title, else the folder name.
+
+## D20. Git is `/usr/bin/git`, asked once per prompt (2026-12-18)
+- The right end of the title strip shows the focused pane's branch (the short commit when detached), `*` when a file is changed or untracked, and `↑n ↓n` against the upstream. No new bar (BRIEF §5).
+- OSC 7 arrives with every prompt, so each prompt asks `git status --porcelain=v2 --branch` on a thread and the answer comes back as a message. Nothing polls, so idle CPU is unchanged, and a change made outside the pane shows at its next prompt. A late answer to an older question is dropped. A folder with no `.git` above it starts no process. A remote pane (OSC 7 from another host) is not asked.
+- Git runs with `--no-optional-locks`, so it never holds the index lock against the user's own command, and with `core.fsmonitor=false`, because a repository's config can name a program there and status would run it. A `clean` filter in a repository's config can still run, as it does for any git prompt.
+- Cmd+K lists the other local branches, newest commit first, as `git switch <branch>`. Like a snippet, the row is inserted and not run. The name is shell-quoted when it holds anything but letters, digits and `._/-`.
+- New public surface in `features`: `GitStatus`, `git_status`, `git_switches`, `ItemKind::Branch`. No new dependency.

@@ -7,7 +7,7 @@ A native macOS terminal in Rust. One process, no web views. Follows BRIEF.md §4
 | Directory | Package | Owns |
 |---|---|---|
 | `crates/core` | `myterm-core` | PTY spawn, reader and writer threads, OSC 133/7 scanner, `Terminal` (wraps `alacritty_terminal::Term`), `Snapshot`. No UI deps, no async runtime. |
-| `crates/features` | `myterm-features` | Command index (SQLite), zsh history import, fuzzy finder (`nucleo`), snippets, SSH hosts. |
+| `crates/features` | `myterm-features` | Command index (SQLite), zsh history import, fuzzy finder (`nucleo`), snippets, SSH hosts, git status (`/usr/bin/git`). |
 | `crates/app` | `myterm` (binary) | iced app: window, tabs, splits, rendering, input, clipboard, config, themes, palette UI. |
 | `shell/zsh` | | ZDOTDIR shims and hooks (OSC 133 A/B/C/D, OSC 7). |
 | `assets` | | Bundled font, icon, default themes. |

@@ -1,5 +1,5 @@
-//! `myterm-features`: command index, history import, fuzzy search, snippets and
-//! SSH hosts. Heavy work (SQLite writes, history import, matching) runs on
+//! `myterm-features`: command index, history import, fuzzy search, snippets,
+//! SSH hosts and git status. Heavy work (SQLite writes, history import, matching) runs on
 //! background threads; nothing here blocks the UI thread except
 //! [`CommandIndex::recent`], which waits for the index thread to answer.
 //!
@@ -9,11 +9,13 @@
 use std::path::{Path, PathBuf};
 
 mod finder;
+mod git;
 mod history;
 mod index;
 mod ssh;
 
 pub use finder::Finder;
+pub use git::{GitStatus, git_status, git_switches};
 pub use history::parse_zsh_history;
 pub use index::CommandIndex;
 pub use ssh::ssh_hosts;
@@ -51,10 +53,15 @@ pub fn load_snippets(path: &Path) -> Vec<String> {
 /// What a palette row is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemKind {
-    History { cwd: Option<PathBuf>, failed: bool },
+    History {
+        cwd: Option<PathBuf>,
+        failed: bool,
+    },
     Snippet,
     Action,
     Host,
+    /// `git switch <branch>`, inserted like a snippet.
+    Branch,
 }
 
 /// A palette row before matching.

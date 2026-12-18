@@ -95,12 +95,15 @@ pub fn view<'a>(palette: &'a Palette, look: &'a Look) -> Element<'a, Message> {
         mix(theme.background, theme.foreground, 0.12),
         mix(theme.background, theme.foreground, 0.06),
     );
-    let input = text_input("Search history, snippets, actions, hosts", &palette.query)
-        .id(iced::widget::Id::new("palette"))
-        .on_input(Message::PaletteQuery)
-        .on_submit(Message::PaletteGo)
-        .padding(8)
-        .width(Fill);
+    let input = text_input(
+        "Search history, snippets, actions, hosts, branches",
+        &palette.query,
+    )
+    .id(iced::widget::Id::new("palette"))
+    .on_input(Message::PaletteQuery)
+    .on_submit(Message::PaletteGo)
+    .padding(8)
+    .width(Fill);
     let range = window(palette.shown.len(), palette.selected);
     let mut rows = Vec::new();
     for index in range {
@@ -113,6 +116,7 @@ pub fn view<'a>(palette: &'a Palette, look: &'a Look) -> Element<'a, Message> {
             ItemKind::Snippet => "snippet",
             ItemKind::Action => "action",
             ItemKind::Host => "host",
+            ItemKind::Branch => "branch",
         };
         let detail = match &item.kind {
             ItemKind::History { cwd, failed } => {

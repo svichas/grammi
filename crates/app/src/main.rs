@@ -37,7 +37,7 @@ use myterm_core::alacritty_terminal::vte::ansi::{
     Color as AnsiColor, CursorShape, CursorStyle, NamedColor,
 };
 use myterm_core::{EventSink, Pane, PaneConfig, PaneEvent, PaneSize, ShellEvent, Snapshot};
-use myterm_features::{CommandIndex, Finder, Item, ItemKind};
+use myterm_features::{CommandIndex, Finder, GitStatus, Item, ItemKind};
 use tracing_subscriber::EnvFilter;
 
 use config::Config;
@@ -250,11 +250,17 @@ struct Slot {
     host: Option<String>,
     /// Viewport rows of commands that exited non-zero.
     failed: Vec<usize>,
+    /// The repository `cwd` is in, as of the last prompt.
+    git: Option<GitStatus>,
+    /// Counts the questions put to git, so a late answer to an old one is dropped.
+    git_asked: u64,
 }
 
 #[derive(Clone)]
 enum Message {
     Pane(u64, PaneEvent),
+    /// Git's answer for this shell's folder, with the number of the question.
+    Git(u64, u64, Option<GitStatus>),
     /// Bytes for the program; the view first scrolls back to the bottom.
     Input(Vec<u8>),
     /// A named key from `--script`.
@@ -461,6 +467,15 @@ impl App {
                     let local = local_host();
                     slot.host = host.filter(|host| local.as_ref() != Some(host));
                     slot.cwd = Some(path);
+                    // OSC 7 comes with every prompt, so this also follows `git switch`.
+                    ask_git(id, slot);
+                }
+            }
+            Message::Git(id, asked, git) => {
+                if let Some(slot) = self.slots.get_mut(&id)
+                    && slot.git_asked == asked
+                {
+                    slot.git = git;
                 }
             }
             Message::Pane(id, PaneEvent::Exited(_)) => return self.shell_exited(id),
@@ -845,6 +860,17 @@ impl App {
                 text,
             });
         }
+        // Only where the last prompt was in a repository: no git process anywhere else.
+        if let Some(slot) = self.slot().filter(|slot| slot.git.is_some())
+            && let Some(dir) = &slot.cwd
+        {
+            for text in myterm_features::git_switches(dir) {
+                items.push(Item {
+                    kind: ItemKind::Branch,
+                    text,
+                });
+            }
+        }
         if let Some(home) = std::env::var_os("HOME") {
             for host in myterm_features::ssh_hosts(&PathBuf::from(home).join(".ssh/config")) {
                 items.push(Item {
@@ -1142,6 +1168,8 @@ impl App {
                 cwd,
                 host: None,
                 failed: Vec::new(),
+                git: None,
+                git_asked: 0,
             },
         );
         self.share_palette();
@@ -1336,6 +1364,10 @@ impl App {
         let bar = mix(theme.background, theme.foreground, 0.045);
         let mut tabs = self.tab_buttons(ink, quiet, chip);
         tabs.push(tab_press("+", quiet, Message::Action(Action::NewTab)).into());
+        if let Some(git) = self.slot().and_then(|slot| slot.git.as_ref()) {
+            tabs.push(iced::widget::space::horizontal().into());
+            tabs.push(text(git_label(git)).size(12).color(quiet).into());
+        }
         container(
             row(tabs)
                 .spacing(2)
@@ -1433,6 +1465,41 @@ fn sync(slot: &mut Slot) {
     let rows = slot.snapshot.rows.len() as i32;
     let prompts = slot.pane.with_terminal(|terminal| terminal.prompts());
     slot.failed = prompts::failed_rows(&prompts, offset, rows);
+}
+
+/// Ask git about the slot's folder on a thread. The answer is a [`Message::Git`].
+// shortcut: one git process per prompt; skip a prompt while one is still running if a
+// huge repository makes them pile up.
+fn ask_git(id: u64, slot: &mut Slot) {
+    slot.git_asked += 1;
+    let asked = slot.git_asked;
+    // A folder on another host is not on this disk.
+    let Some(dir) = slot.cwd.clone().filter(|_| slot.host.is_none()) else {
+        slot.git = None;
+        return;
+    };
+    let Some(tx) = INBOX_TX.lock().unwrap().clone() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let git = myterm_features::git_status(&dir);
+        let _ = tx.unbounded_send(Message::Git(id, asked, git));
+    });
+}
+
+/// `main`, `main*` with changes, `main* ↑1 ↓2` against the upstream.
+fn git_label(git: &GitStatus) -> String {
+    let mut label = git.branch.clone();
+    if git.dirty {
+        label.push('*');
+    }
+    if git.ahead > 0 {
+        label += &format!(" ↑{}", git.ahead);
+    }
+    if git.behind > 0 {
+        label += &format!(" ↓{}", git.behind);
+    }
+    label
 }
 
 fn settings(config: &Config) -> Settings {
@@ -1706,5 +1773,16 @@ mod tests {
             ..Args::default()
         };
         assert!(scripted.unattended());
+    }
+
+    #[test]
+    fn the_git_label_marks_changes_and_distance() {
+        let mut git = GitStatus {
+            branch: "main".into(),
+            ..GitStatus::default()
+        };
+        assert_eq!(git_label(&git), "main");
+        (git.dirty, git.ahead, git.behind) = (true, 1, 2);
+        assert_eq!(git_label(&git), "main* ↑1 ↓2");
     }
 }
