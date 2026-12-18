@@ -1,0 +1,34 @@
+# Example theme: Gruvbox Dark by Pavel Pertsev (MIT, https://github.com/morhetz/gruvbox).
+#
+# User themes live in ~/.config/myterm/themes/<name>.toml. Pick one by name in config.toml:
+#     [theme]
+#     name = "gruvbox-dark"
+# The names `auto`, `dark` and `light` always mean the built-in themes.
+#
+# Colors are "#rrggbb". `cursor` is optional (the foreground color by default); every other
+# key is required. To port an Alacritty theme, take `foreground` and `background` from
+# [colors.primary] and `cursor` from [colors.cursor], then rename [colors.normal] and
+# [colors.bright] to [normal] and [bright].
+
+foreground = "#ebdbb2"
+background = "#282828"
+
+[normal]
+black = "#282828"
+red = "#cc241d"
+green = "#98971a"
+yellow = "#d79921"
+blue = "#458588"
+magenta = "#b16286"
+cyan = "#689d6a"
+white = "#a89984"
+
+[bright]
+black = "#928374"
+red = "#fb4934"
+green = "#b8bb26"
+yellow = "#fabd2f"
+blue = "#83a598"
+magenta = "#d3869b"
+cyan = "#8ec07c"
+white = "#ebdbb2"

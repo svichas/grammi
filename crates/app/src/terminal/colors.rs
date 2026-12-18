@@ -6,31 +6,53 @@ use myterm_core::alacritty_terminal::vte::ansi::{self, NamedColor, Rgb};
 
 use crate::theme::Theme;
 
-/// Alacritty's dim factor: dim text is drawn at about 2/3 brightness.
+/// Alacritty's dim factor: dim text keeps about 2/3 of its distance from the background.
 const DIM: f32 = 0.66;
+
+impl Theme {
+    /// The theme's 256 indexed colors, foreground, background and cursor, for answering
+    /// OSC 4/10/11/12 queries.
+    #[allow(dead_code)] // main.rs passes it to `Terminal::set_palette`
+    pub fn colors(&self) -> Colors {
+        let mut colors = Colors::default();
+        for i in 0..=NamedColor::Cursor as usize {
+            colors[i] = Some(palette(i, &Colors::default(), self));
+        }
+        colors
+    }
+}
 
 /// The color to draw: what the program set with OSC 4/10/11/12 first, then the theme.
 pub fn resolve(color: ansi::Color, colors: &Colors, theme: &Theme) -> Color {
-    to_color(match color {
+    to_color(rgb(color, colors, theme))
+}
+
+/// A cell's text color. Dim text fades toward the background, as in kitty and iTerm2, so
+/// it is fainter on a light theme too; Alacritty darkens it, which reads as bolder there.
+pub fn foreground(color: ansi::Color, dim: bool, colors: &Colors, theme: &Theme) -> Color {
+    let rgb = rgb(color, colors, theme);
+    to_color(if dim { faint(rgb, colors, theme) } else { rgb })
+}
+
+fn rgb(color: ansi::Color, colors: &Colors, theme: &Theme) -> Rgb {
+    match color {
         ansi::Color::Spec(rgb) => rgb,
         ansi::Color::Indexed(i) => palette(i.into(), colors, theme),
         ansi::Color::Named(name) => palette(name as usize, colors, theme),
-    })
+    }
 }
 
-/// A cell's text color. Dim works as in Alacritty: named colors and ANSI 0–15 take
-/// their dim variant (bright ones the normal color), anything else 2/3 brightness.
-pub fn foreground(color: ansi::Color, dim: bool, colors: &Colors, theme: &Theme) -> Color {
-    to_color(match color {
-        _ if !dim => return resolve(color, colors, theme),
-        ansi::Color::Named(name) => palette(name.to_dim() as usize, colors, theme),
-        ansi::Color::Indexed(i @ 0..8) => {
-            palette(NamedColor::DimBlack as usize + i as usize, colors, theme)
-        }
-        ansi::Color::Indexed(i @ 8..16) => palette(i as usize - 8, colors, theme),
-        ansi::Color::Indexed(i) => palette(i.into(), colors, theme) * DIM,
-        ansi::Color::Spec(rgb) => rgb * DIM,
-    })
+/// `rgb` a third of the way to the background, the program's (OSC 11) included.
+// shortcut: fades toward the default background, not the cell's; pass the cell's background
+// in if dim text on colored backgrounds looks wrong.
+fn faint(rgb: Rgb, colors: &Colors, theme: &Theme) -> Rgb {
+    let bg = palette(NamedColor::Background as usize, colors, theme);
+    let mix = |c: u8, bg: u8| (f32::from(bg) + (f32::from(c) - f32::from(bg)) * DIM) as u8;
+    Rgb {
+        r: mix(rgb.r, bg.r),
+        g: mix(rgb.g, bg.g),
+        b: mix(rgb.b, bg.b),
+    }
 }
 
 /// Entry `i` of the 269-color table, numbered like `NamedColor`: the color the program
@@ -45,9 +67,9 @@ fn palette(i: usize, colors: &Colors, theme: &Theme) -> Rgb {
         FG => theme.foreground,
         BG => theme.background,
         CURSOR => theme.cursor,
-        // DimBlack..=DimWhite and DimForeground: 2/3 of the color they dim, overrides included.
-        259..=266 => palette(i - 259, colors, theme) * DIM,
-        DIM_FG => palette(FG, colors, theme) * DIM,
+        // DimBlack..=DimWhite and DimForeground: the color they dim, faded; overrides included.
+        259..=266 => faint(palette(i - 259, colors, theme), colors, theme),
+        DIM_FG => faint(palette(FG, colors, theme), colors, theme),
         // BrightForeground follows the foreground, OSC 10 included.
         _ => palette(FG, colors, theme),
     })
@@ -140,33 +162,59 @@ mod tests {
             named(NamedColor::BrightForeground, &colors),
             [0xcd, 0xd0, 0xd6]
         );
-        // 2/3 brightness, truncated like Alacritty's `Rgb * f32`.
-        assert_eq!(named(NamedColor::DimRed, &colors), [151, 67, 70]);
-        assert_eq!(named(NamedColor::DimForeground, &colors), [135, 137, 141]);
+        // A third of the way to the background, truncated like Alacritty's `Rgb * f32`.
+        assert_eq!(named(NamedColor::DimRed, &colors), [161, 78, 82]);
+        assert_eq!(named(NamedColor::DimForeground, &colors), [145, 147, 152]);
     }
 
     #[test]
-    fn dim_follows_alacritty() {
+    fn dim_fades_toward_the_background() {
         let colors = Colors::default();
-        let red = named(NamedColor::Red, &colors);
         let dim_red = named(NamedColor::DimRed, &colors);
         assert_eq!(dim(ansi::Color::Named(NamedColor::Red), &colors), dim_red);
         assert_eq!(dim(ansi::Color::Indexed(1), &colors), dim_red);
-        // Dim bright colors are the normal ones.
-        assert_eq!(dim(ansi::Color::Named(NamedColor::BrightRed), &colors), red);
-        assert_eq!(dim(ansi::Color::Indexed(9), &colors), red);
+        // Bright colors fade too, where Alacritty takes the normal ones.
+        let dim_bright_red = dim(ansi::Color::Named(NamedColor::BrightRed), &colors);
+        assert_eq!(dim_bright_red, [169, 102, 105]);
+        assert_eq!(dim(ansi::Color::Indexed(9), &colors), dim_bright_red);
         assert_eq!(
             dim(ansi::Color::Named(NamedColor::Foreground), &colors),
             named(NamedColor::DimForeground, &colors)
         );
-        // Everything else: 2/3 brightness.
-        assert_eq!(dim(ansi::Color::Indexed(196), &colors), [168, 0, 0]);
+        assert_eq!(dim(ansi::Color::Indexed(196), &colors), [178, 10, 11]);
         let spec = ansi::Color::Spec(Rgb {
             r: 200,
             g: 100,
             b: 3,
         });
-        assert_eq!(dim(spec, &colors), [132, 66, 1]);
+        assert_eq!(dim(spec, &colors), [142, 76, 13]);
+        // On a light background dim text gets lighter, not darker.
+        let gray = |v| Rgb { r: v, g: v, b: v };
+        let light = Theme {
+            foreground: gray(40),
+            background: gray(250),
+            ..Theme::default()
+        };
+        let fg = ansi::Color::Named(NamedColor::Foreground);
+        assert_eq!(rgb8(foreground(fg, true, &colors, &light)), [111; 3]);
+    }
+
+    #[test]
+    fn theme_colors_match_resolve() {
+        let theme = Theme {
+            cursor: Rgb { r: 1, g: 2, b: 3 },
+            ..Theme::default()
+        };
+        let (table, none) = (theme.colors(), Colors::default());
+        for i in [0, 7, 9, 15, 16, 100, 231, 232, 255] {
+            let entry = table[usize::from(i)].map(|Rgb { r, g, b }| [r, g, b]);
+            let drawn = resolve(ansi::Color::Indexed(i), &none, &theme);
+            assert_eq!(entry, Some(rgb8(drawn)));
+        }
+        assert_eq!(table[NamedColor::Foreground], Some(theme.foreground));
+        assert_eq!(table[NamedColor::Background], Some(theme.background));
+        assert_eq!(table[NamedColor::Cursor], Some(theme.cursor));
+        assert_eq!(table[NamedColor::DimRed], None);
     }
 
     #[test]
@@ -195,8 +243,8 @@ mod tests {
         // keeps the theme's color until OSC 12 sets one.
         assert_eq!(named(NamedColor::Cursor, &colors), [0xcd, 0xd0, 0xd6]);
         assert_eq!(named(NamedColor::BrightForeground, &colors), [30, 60, 90]);
-        assert_eq!(named(NamedColor::DimForeground, &colors), [19, 39, 59]);
-        assert_eq!(named(NamedColor::DimRed, &colors), [1, 3, 5]);
+        assert_eq!(named(NamedColor::DimForeground, &colors), [22, 42, 62]);
+        assert_eq!(named(NamedColor::DimRed, &colors), [5, 7, 9]);
         colors[NamedColor::Cursor] = Some(Rgb { r: 1, g: 2, b: 3 });
         assert_eq!(named(NamedColor::Cursor, &colors), [1, 2, 3]);
     }
