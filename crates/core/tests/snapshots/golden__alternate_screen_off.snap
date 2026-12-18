@@ -1,0 +1,7 @@
+---
+source: crates/core/tests/golden.rs
+expression: report(&mut term)
+---
+|main
+|
+cursor: Some(SnapshotCursor { row: 0, col: 4, shape: Block })

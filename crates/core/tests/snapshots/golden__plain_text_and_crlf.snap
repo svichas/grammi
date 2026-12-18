@@ -1,0 +1,8 @@
+---
+source: crates/core/tests/golden.rs
+expression: "golden(12, 3, b\"hello\\r\\nworld\")"
+---
+|hello
+|world
+|
+cursor: Some(SnapshotCursor { row: 1, col: 5, shape: Block })

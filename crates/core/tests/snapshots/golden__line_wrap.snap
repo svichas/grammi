@@ -1,0 +1,9 @@
+---
+source: crates/core/tests/golden.rs
+expression: "golden(10, 3, b\"0123456789abcdef\")"
+---
+|0123456789
+|abcdef
+|
+cursor: Some(SnapshotCursor { row: 1, col: 6, shape: Block })
+0:9..10 Flags(WRAPLINE)

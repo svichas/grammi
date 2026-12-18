@@ -1,0 +1,9 @@
+---
+source: crates/core/tests/golden.rs
+expression: "golden(8, 4, bytes)"
+---
+|  aaaa
+|bbb
+|
+|    X
+cursor: Some(SnapshotCursor { row: 3, col: 5, shape: Block })
