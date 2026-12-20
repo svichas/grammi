@@ -1,10 +1,10 @@
 //! Scrollback search. A plain query is escaped so it matches the text, not a regex.
 //! The match becomes the selection, which is what the view already highlights.
 
-use myterm_core::alacritty_terminal::grid::{Dimensions, Scroll};
-use myterm_core::alacritty_terminal::index::{Column, Direction, Point, Side};
-use myterm_core::alacritty_terminal::selection::{Selection, SelectionType};
-use myterm_core::alacritty_terminal::term::search::RegexSearch;
+use grammi_core::alacritty_terminal::grid::{Dimensions, Scroll};
+use grammi_core::alacritty_terminal::index::{Column, Direction, Point, Side};
+use grammi_core::alacritty_terminal::selection::{Selection, SelectionType};
+use grammi_core::alacritty_terminal::term::search::RegexSearch;
 
 /// The pattern `term.search_next` compiles. `regex` keeps `query` as the user wrote it.
 pub fn pattern(query: &str, regex: bool) -> String {
@@ -24,7 +24,7 @@ pub fn pattern(query: &str, regex: bool) -> String {
 /// Select the next match. `from_top` starts over (the query changed); otherwise the
 /// search continues past the current selection. `Err` is a regex that does not compile.
 pub fn step(
-    term: &mut myterm_core::Term,
+    term: &mut grammi_core::Term,
     query: &str,
     regex: bool,
     forward: bool,
@@ -52,7 +52,7 @@ pub fn step(
     Ok(true)
 }
 
-fn origin(term: &myterm_core::Term, forward: bool, from_top: bool) -> Point {
+fn origin(term: &grammi_core::Term, forward: bool, from_top: bool) -> Point {
     if !from_top
         && let Some(range) = term
             .selection
@@ -86,7 +86,7 @@ fn past(mut point: Point, columns: usize) -> Point {
 }
 
 /// Scroll until `point` is on screen.
-fn reveal(term: &mut myterm_core::Term, point: Point) {
+fn reveal(term: &mut grammi_core::Term, point: Point) {
     let offset = term.grid().display_offset() as i32;
     let rows = term.screen_lines() as i32;
     let row = point.line.0 + offset;
@@ -102,7 +102,7 @@ fn reveal(term: &mut myterm_core::Term, point: Point) {
 
 #[cfg(test)]
 mod tests {
-    use myterm_core::{PaneSize, Terminal};
+    use grammi_core::{PaneSize, Terminal};
 
     use super::*;
 

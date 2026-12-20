@@ -1,4 +1,4 @@
-# Brief: build `myterm`, a fast, minimal macOS terminal in Rust
+# Brief: build `grammi`, a fast, minimal macOS terminal in Rust
 
 You are the **lead engineer and orchestrator** for this project. You plan the work, split it into small tasks, delegate tasks to sub-agents, review what they return, integrate it, and keep the app working at every step. Write code yourself only for scaffolding, cross-crate interfaces and integration glue; delegate the rest.
 
@@ -45,7 +45,7 @@ A native macOS terminal app, written in Rust, that runs the user's zsh. It shoul
 - Command blocks via shell integration: jump to previous/next prompt, select/copy the last command's output, small marker beside failed commands.
 
 **Config**
-- `~/.config/myterm/config.toml`, reloaded live when saved. Cmd+, opens it.
+- `~/.config/grammi/config.toml`, reloaded live when saved. Cmd+, opens it.
 
 ### Out of scope for v1
 Windows/Linux, font ligatures (design so they can be added later), AI features, plugins, a built-in SSH client or key handling, auto-update, code signing/notarization.
@@ -85,7 +85,7 @@ Tools: `/usr/bin/time -l` and `footprint <pid>` for memory, `criterion` for pars
 
 ### Workspace
 ```
-myterm/
+grammi/
 ├─ crates/
 │  ├─ core/       PTY spawn, reader loop, OSC scanner, terminal-state wrapper. No UI dependencies.
 │  ├─ features/   command index, history import, fuzzy search, snippets, SSH host list

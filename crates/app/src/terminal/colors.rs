@@ -1,8 +1,8 @@
 //! Color resolution: what the program set first, then the theme.
 
+use grammi_core::alacritty_terminal::term::color::Colors;
+use grammi_core::alacritty_terminal::vte::ansi::{self, NamedColor, Rgb};
 use iced::Color;
-use myterm_core::alacritty_terminal::term::color::Colors;
-use myterm_core::alacritty_terminal::vte::ansi::{self, NamedColor, Rgb};
 
 use crate::theme::Theme;
 

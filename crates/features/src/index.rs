@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use myterm_core::ShellEvent;
+use grammi_core::ShellEvent;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::history::{parse_zsh_history, should_import};
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn history_is_imported_once() {
-        let dir = std::env::temp_dir().join(format!("myterm-hist-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("grammi-hist-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("history");
         fs::write(&file, ": 10:0;echo hi\n: 20:0;pwd\n").unwrap();

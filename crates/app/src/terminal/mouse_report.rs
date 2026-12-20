@@ -1,9 +1,9 @@
 //! Mouse reports for programs that turn on mouse tracking (xterm modes 1000, 1002, 1003),
 //! in SGR (1006), UTF-8 (1005) or the original X10 encoding.
 
+use grammi_core::alacritty_terminal::term::TermMode;
 use iced::keyboard::Modifiers;
 use iced::{Point, Size};
-use myterm_core::alacritty_terminal::term::TermMode;
 
 /// Report `button` (0 left, 1 middle, 2 right, 3 none, plus 32 for motion; 64–67 wheel up, down,
 /// left, right) at viewport `(column, row)`. `pressed` is false for a release. `None` when the

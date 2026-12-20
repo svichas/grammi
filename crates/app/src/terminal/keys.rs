@@ -1,8 +1,8 @@
 //! Key presses to the bytes terminal programs expect (xterm conventions).
 
+use grammi_core::alacritty_terminal::term::TermMode;
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Location, Modifiers};
-use myterm_core::alacritty_terminal::term::TermMode;
 
 /// Bytes to send for a key press, or `None` to send nothing: Cmd shortcuts belong to the app.
 ///

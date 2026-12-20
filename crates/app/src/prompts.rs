@@ -1,10 +1,10 @@
 //! Prompt lines marked by shell integration: jump to one, copy the last output,
 //! and which visible rows failed.
 
-use myterm_core::Term;
-use myterm_core::alacritty_terminal::grid::{Dimensions, Scroll};
-use myterm_core::alacritty_terminal::index::{Column, Line};
-use myterm_core::alacritty_terminal::term::cell::Flags;
+use grammi_core::Term;
+use grammi_core::alacritty_terminal::grid::{Dimensions, Scroll};
+use grammi_core::alacritty_terminal::index::{Column, Line};
+use grammi_core::alacritty_terminal::term::cell::Flags;
 
 /// The prompt to land on. `anchor` is the one we jumped to last; without it,
 /// `previous` is the prompt above `cursor` and next is the one below.
@@ -86,8 +86,8 @@ pub fn last_output(term: &Term, prompts: &[(i32, bool)]) -> Option<(String, i32,
 
 /// Select `start..=end` so the copied output is visible. Columns are the whole line.
 pub fn select_lines(term: &mut Term, start: i32, end: i32) {
-    use myterm_core::alacritty_terminal::index::{Point, Side};
-    use myterm_core::alacritty_terminal::selection::{Selection, SelectionType};
+    use grammi_core::alacritty_terminal::index::{Point, Side};
+    use grammi_core::alacritty_terminal::selection::{Selection, SelectionType};
     let last = Column(term.columns().saturating_sub(1));
     let mut selection = Selection::new(
         SelectionType::Simple,

@@ -1,12 +1,12 @@
 //! Input for the terminal widget: keyboard, mouse and wheel events in, [`Message`]s out.
 
+use grammi_core::Snapshot;
+use grammi_core::alacritty_terminal::term::TermMode;
 use iced::advanced::Shell;
 use iced::advanced::layout::Layout;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Location, Modifiers};
 use iced::{Event, Size, mouse};
-use myterm_core::Snapshot;
-use myterm_core::alacritty_terminal::term::TermMode;
 
 use super::{keys, link, mouse_report, select};
 use crate::config::OptionAsMeta;

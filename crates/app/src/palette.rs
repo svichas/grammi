@@ -1,9 +1,9 @@
 //! Cmd+K. A command is inserted, an action runs, and a host opens `ssh`.
 //! A history row or a snippet is never executed.
 
+use grammi_features::{Item, ItemKind};
 use iced::widget::{button, column, container, row, text, text_input};
 use iced::{Element, Fill, Length};
-use myterm_features::{Item, ItemKind};
 
 use crate::terminal::Look;
 use crate::{Action, Message};
@@ -170,13 +170,13 @@ pub fn view<'a>(palette: &'a Palette, look: &'a Look) -> Element<'a, Message> {
         .into()
 }
 
-fn rgb(c: myterm_core::alacritty_terminal::vte::ansi::Rgb) -> iced::Color {
+fn rgb(c: grammi_core::alacritty_terminal::vte::ansi::Rgb) -> iced::Color {
     iced::Color::from_rgb8(c.r, c.g, c.b)
 }
 
 fn mix(
-    from: myterm_core::alacritty_terminal::vte::ansi::Rgb,
-    toward: myterm_core::alacritty_terminal::vte::ansi::Rgb,
+    from: grammi_core::alacritty_terminal::vte::ansi::Rgb,
+    toward: grammi_core::alacritty_terminal::vte::ansi::Rgb,
     amount: f32,
 ) -> iced::Color {
     let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount) / 255.0;

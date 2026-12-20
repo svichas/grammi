@@ -1,4 +1,4 @@
-//! `myterm`: the iced app (window, tabs, splits, rendering, input, config).
+//! `grammi`: the iced app (window, tabs, splits, rendering, input, config).
 //!
 //! Debug flags: `--bench-startup` exits once the first frame with shell output
 //! is drawn; `--screenshot <path> [--script <file>]` types the script, waits for
@@ -23,6 +23,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use grammi_core::alacritty_terminal::grid::{Dimensions, Scroll};
+use grammi_core::alacritty_terminal::term::TermMode;
+use grammi_core::alacritty_terminal::vte::ansi::{
+    Color as AnsiColor, CursorShape, CursorStyle, NamedColor,
+};
+use grammi_core::{EventSink, Pane, PaneConfig, PaneEvent, PaneSize, ShellEvent, Snapshot};
+use grammi_features::{CommandIndex, Finder, GitStatus, Item, ItemKind};
 use iced::clipboard;
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use iced::futures::{Stream, StreamExt, stream};
@@ -31,13 +38,6 @@ use iced::theme::Mode;
 use iced::widget::pane_grid::{self, Axis, Direction};
 use iced::widget::{Id, Stack, button, column, container, mouse_area, row, text, text_input};
 use iced::{Element, Fill, Padding, Size, Subscription, Task, keyboard, window};
-use myterm_core::alacritty_terminal::grid::{Dimensions, Scroll};
-use myterm_core::alacritty_terminal::term::TermMode;
-use myterm_core::alacritty_terminal::vte::ansi::{
-    Color as AnsiColor, CursorShape, CursorStyle, NamedColor,
-};
-use myterm_core::{EventSink, Pane, PaneConfig, PaneEvent, PaneSize, ShellEvent, Snapshot};
-use myterm_features::{CommandIndex, Finder, GitStatus, Item, ItemKind};
 use tracing_subscriber::EnvFilter;
 
 use config::Config;
@@ -55,10 +55,10 @@ const FONTS: [&[u8]; 4] = [
 ];
 
 fn main() -> iced::Result {
-    let filter = EnvFilter::try_from_env("MYTERM_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
+    let filter = EnvFilter::try_from_env("GRAMMI_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt().with_env_filter(filter).init();
     let args = parse_args(std::env::args().skip(1)).unwrap_or_else(|err| {
-        eprintln!("myterm: {err}");
+        eprintln!("grammi: {err}");
         std::process::exit(2);
     });
     // Benches and scripts must not open a window over whatever else is on screen.
@@ -452,7 +452,7 @@ impl App {
             }
             Message::Pane(id, PaneEvent::Title(title)) => {
                 if let Some(slot) = self.slots.get_mut(&id) {
-                    slot.title = title.unwrap_or_else(|| "myterm".into());
+                    slot.title = title.unwrap_or_else(|| "grammi".into());
                 }
             }
             Message::Pane(id, PaneEvent::Shell(event)) => {
@@ -857,7 +857,7 @@ impl App {
                 });
             }
         }
-        for text in myterm_features::load_snippets(&self.config_path.with_file_name("snippets")) {
+        for text in grammi_features::load_snippets(&self.config_path.with_file_name("snippets")) {
             items.push(Item {
                 kind: ItemKind::Snippet,
                 text,
@@ -867,7 +867,7 @@ impl App {
         if let Some(slot) = self.slot().filter(|slot| slot.git.is_some())
             && let Some(dir) = &slot.cwd
         {
-            for text in myterm_features::git_switches(dir) {
+            for text in grammi_features::git_switches(dir) {
                 items.push(Item {
                     kind: ItemKind::Branch,
                     text,
@@ -875,7 +875,7 @@ impl App {
             }
         }
         if let Some(home) = std::env::var_os("HOME") {
-            for host in myterm_features::ssh_hosts(&PathBuf::from(home).join(".ssh/config")) {
+            for host in grammi_features::ssh_hosts(&PathBuf::from(home).join(".ssh/config")) {
                 items.push(Item {
                     kind: ItemKind::Host,
                     text: host,
@@ -1046,21 +1046,21 @@ impl App {
             return name.clone();
         }
         let Some(id) = tab.grid.get(tab.focus).copied() else {
-            return "myterm".into();
+            return "grammi".into();
         };
         let Some(slot) = self.slots.get(&id) else {
-            return "myterm".into();
+            return "grammi".into();
         };
         if let Some(host) = &slot.host {
             return host.clone();
         }
-        if !slot.title.is_empty() && slot.title != "myterm" {
+        if !slot.title.is_empty() && slot.title != "grammi" {
             return slot.title.clone();
         }
         if let Some(name) = slot.cwd.as_ref().and_then(|path| path.file_name()) {
             return name.to_string_lossy().into_owned();
         }
-        "myterm".into()
+        "grammi".into()
     }
 
     /// The focused pane of this tab was started with ssh, or a remote OSC 7 arrived.
@@ -1167,7 +1167,7 @@ impl App {
                 pane,
                 snapshot: Snapshot::default(),
                 size: PaneConfig::default().size,
-                title: "myterm".into(),
+                title: "grammi".into(),
                 cwd,
                 host: None,
                 failed: Vec::new(),
@@ -1458,7 +1458,7 @@ fn ask_git(id: u64, slot: &mut Slot) {
         return;
     };
     std::thread::spawn(move || {
-        let git = myterm_features::git_status(&dir);
+        let git = grammi_features::git_status(&dir);
         let _ = tx.unbounded_send(Message::Git(id, asked, git));
     });
 }
@@ -1554,14 +1554,14 @@ fn look(config: &Config, zoom: f32) -> Look {
     }
 }
 
-fn rgb(c: myterm_core::alacritty_terminal::vte::ansi::Rgb) -> iced::Color {
+fn rgb(c: grammi_core::alacritty_terminal::vte::ansi::Rgb) -> iced::Color {
     iced::Color::from_rgb8(c.r, c.g, c.b)
 }
 
 /// `toward` mixed into `from` by `amount` (0 is `from`, 1 is `toward`).
 fn mix(
-    from: myterm_core::alacritty_terminal::vte::ansi::Rgb,
-    toward: myterm_core::alacritty_terminal::vte::ansi::Rgb,
+    from: grammi_core::alacritty_terminal::vte::ansi::Rgb,
+    toward: grammi_core::alacritty_terminal::vte::ansi::Rgb,
     amount: f32,
 ) -> iced::Color {
     let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * amount) / 255.0;

@@ -1,6 +1,6 @@
 # Example theme: Gruvbox Dark by Pavel Pertsev (MIT, https://github.com/morhetz/gruvbox).
 #
-# User themes live in ~/.config/myterm/themes/<name>.toml. Pick one by name in config.toml:
+# User themes live in ~/.config/grammi/themes/<name>.toml. Pick one by name in config.toml:
 #     [theme]
 #     name = "gruvbox-dark"
 # The names `auto`, `dark` and `light` always mean the built-in themes.

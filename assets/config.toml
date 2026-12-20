@@ -1,9 +1,9 @@
-# myterm settings. Saved changes apply right away; if a save has a mistake, a red
+# grammi settings. Saved changes apply right away; if a save has a mistake, a red
 # bar at the bottom of the window says where, until the next good save. Every key
 # is optional: delete one to get its default back.
 
 [font]
-family = "JetBrains Mono"   # any installed monospaced font; this one comes with myterm
+family = "JetBrains Mono"   # any installed monospaced font; this one comes with grammi
 size = 14                   # points, 6 to 72; Cmd+= and Cmd+- zoom, Cmd+0 resets
 line_height = 1.2           # times the font size, 0.8 to 3.0
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `cat` throughput (BRIEF §3, within 2× of Alacritty): hyperfine times myterm typing
+# `cat` throughput (BRIEF §3, within 2× of Alacritty): hyperfine times grammi typing
 # `cat <100 MB file>; exit` into zsh (the app exits with the shell) and the same with a tiny file;
 # the difference is the time the 100 MB took. Then the same with Alacritty, if it is installed.
 # zsh gets an empty config from a temporary ZDOTDIR, so the user's shell setup is not measured.
@@ -27,11 +27,11 @@ mb=$(($(stat -f %z "$big") / 1000000))
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 touch "$tmp/.zshrc"
-export MYTERM_CONFIG=$tmp/config.toml # never touch ~/.config/myterm
+export GRAMMI_CONFIG=$tmp/config.toml # never touch ~/.config/grammi
 export ZDOTDIR=$tmp
 tiny=$tmp/tiny.txt
 echo tiny >"$tiny"
-# `--script` files for myterm; it types `\n` as a newline.
+# `--script` files for grammi; it types `\n` as a newline.
 printf '%s\n' "cat '$tiny'; exit\\n" >"$tmp/tiny.script"
 printf '%s\n' "cat '$big'; exit\\n" >"$tmp/big.script"
 
@@ -44,9 +44,9 @@ extra_seconds() {
         NR == 2 { first = $m } NR == 3 { print $m - first }' "$tmp/times.csv"
 }
 
-ours=$(extra_seconds "target/release/myterm --script $tmp/tiny.script" \
-    "target/release/myterm --script $tmp/big.script")
-awk -v s="$ours" -v mb="$mb" 'BEGIN { printf "myterm: %.0f MB/s (%d MB in %.2f s)\n", mb / s, mb, s }'
+ours=$(extra_seconds "target/release/grammi --script $tmp/tiny.script" \
+    "target/release/grammi --script $tmp/big.script")
+awk -v s="$ours" -v mb="$mb" 'BEGIN { printf "grammi: %.0f MB/s (%d MB in %.2f s)\n", mb / s, mb, s }'
 
 alacritty=$(command -v alacritty || true)
 if [[ -z $alacritty && -x /Applications/Alacritty.app/Contents/MacOS/alacritty ]]; then
@@ -55,7 +55,7 @@ fi
 if [[ -n $alacritty ]]; then
     theirs=$(extra_seconds "$alacritty -e sh -c 'cat $tiny'" "$alacritty -e sh -c 'cat $big'")
     awk -v s="$theirs" -v ours="$ours" -v mb="$mb" 'BEGIN {
-        printf "alacritty: %.0f MB/s; myterm takes %.2fx as long (budget 2x)\n", mb / s, ours / s
+        printf "alacritty: %.0f MB/s; grammi takes %.2fx as long (budget 2x)\n", mb / s, ours / s
     }'
 else
     echo "alacritty: not installed, so the 2x comparison is pending"

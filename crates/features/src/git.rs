@@ -132,7 +132,7 @@ mod tests {
     /// Runs the real `/usr/bin/git`, with the user's own config left out.
     #[test]
     fn asks_a_real_repository() {
-        let dir = std::env::temp_dir().join(format!("myterm-git-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("grammi-git-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(git_status(&dir), None);
         let run = |args: &[&str]| {

@@ -1,14 +1,14 @@
 //! `Terminal::feed` throughput on about 10 MB of generated output per workload, and how
 //! long `Terminal::update_snapshot` holds the UI's lock after full damage.
 //!
-//! `cargo bench -p myterm-core`. Indicative while the toolchain is x86_64 under Rosetta (D2).
+//! `cargo bench -p grammi-core`. Indicative while the toolchain is x86_64 under Rosetta (D2).
 
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
-use myterm_core::alacritty_terminal::grid::Scroll;
-use myterm_core::{PaneSize, Snapshot, Terminal};
+use grammi_core::alacritty_terminal::grid::Scroll;
+use grammi_core::{PaneSize, Snapshot, Terminal};
 
 const SIZE: PaneSize = PaneSize {
     cols: 200,

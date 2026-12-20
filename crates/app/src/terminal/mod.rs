@@ -13,6 +13,7 @@ mod select;
 
 use std::sync::{Arc, OnceLock};
 
+use grammi_core::{PaneSize, Snapshot};
 use iced::advanced::graphics::text::cosmic_text::fontdb;
 use iced::advanced::graphics::text::font_system;
 use iced::advanced::layout::{self, Layout};
@@ -20,7 +21,6 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::{Element, Event, Font, Length, Rectangle, Renderer, Size, Theme, mouse, window};
-use myterm_core::{PaneSize, Snapshot};
 
 pub use colors::resolve as color;
 pub use find::step as find;

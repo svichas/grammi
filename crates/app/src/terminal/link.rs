@@ -1,6 +1,6 @@
 //! OSC 8 hyperlinks and URLs typed in a row. Cmd+click opens them.
 
-use myterm_core::alacritty_terminal::term::cell::{Cell, Flags};
+use grammi_core::alacritty_terminal::term::cell::{Cell, Flags};
 
 /// The URL at column `col`, if it is one this terminal will open.
 pub fn at(cells: &[Cell], col: usize) -> Option<String> {
@@ -70,7 +70,7 @@ fn find_scheme(text: &str) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use myterm_core::alacritty_terminal::term::cell::Hyperlink;
+    use grammi_core::alacritty_terminal::term::cell::Hyperlink;
 
     use super::*;
 

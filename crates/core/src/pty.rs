@@ -48,7 +48,7 @@ pub(crate) fn spawn(config: &PaneConfig) -> io::Result<(File, Child)> {
         .stderr(slave) // the parent's copies close when `cmd` drops, after the spawn
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
-        .env("TERM_PROGRAM", "myterm")
+        .env("TERM_PROGRAM", "grammi")
         .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
     if env::var_os("LANG").is_none() {
         cmd.env("LANG", "en_US.UTF-8");
@@ -67,9 +67,9 @@ pub(crate) fn spawn(config: &PaneConfig) -> io::Result<(File, Child)> {
                     .map(|(_, value)| value.clone())
                     .or_else(|| env::var("ZDOTDIR").ok());
                 if let Some(user) = user {
-                    cmd.env("MYTERM_USER_ZDOTDIR", user);
+                    cmd.env("GRAMMI_USER_ZDOTDIR", user);
                 }
-                cmd.env("MYTERM_HOOKS", dir.join("hooks.zsh"));
+                cmd.env("GRAMMI_HOOKS", dir.join("hooks.zsh"));
                 cmd.env("ZDOTDIR", dir);
             }
             Err(err) => tracing::warn!("shell integration off: {err}"),

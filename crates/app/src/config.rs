@@ -1,4 +1,4 @@
-//! `~/.config/myterm/config.toml` (BRIEF §5): the settings and their defaults.
+//! `~/.config/grammi/config.toml` (BRIEF §5): the settings and their defaults.
 //! Every key is optional; a missing one keeps its default. [`watch`] reloads the file on
 //! save, and also reports when a file in `themes/` is saved.
 
@@ -158,13 +158,13 @@ impl Default for Shell {
     }
 }
 
-/// `$MYTERM_CONFIG` (tests and scripted runs), else `~/.config/myterm/config.toml`.
+/// `$GRAMMI_CONFIG` (tests and scripted runs), else `~/.config/grammi/config.toml`.
 pub fn path() -> PathBuf {
-    if let Some(path) = std::env::var_os("MYTERM_CONFIG") {
+    if let Some(path) = std::env::var_os("GRAMMI_CONFIG") {
         return path.into();
     }
     let home = std::env::var_os("HOME").unwrap_or_default();
-    Path::new(&home).join(".config/myterm/config.toml")
+    Path::new(&home).join(".config/grammi/config.toml")
 }
 
 /// Read the config at `path`. A missing file gives the defaults, and numbers out of range
@@ -340,7 +340,7 @@ mod tests {
 
     /// An empty folder of its own for one test.
     fn scratch(test: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("myterm-{}-{test}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("grammi-{}-{test}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn watch_sends_each_save_that_changes_the_config() {
         let base = scratch("watch");
-        let dir = base.join("myterm");
+        let dir = base.join("grammi");
         let path = dir.join("config.toml");
         let save = |text: &str| std::fs::write(&path, text).unwrap();
         let size = |size| {
@@ -458,7 +458,7 @@ mod tests {
     #[test]
     fn saving_a_theme_file_reloads_it() {
         let base = scratch("theme");
-        let dir = base.join("myterm");
+        let dir = base.join("grammi");
         let mut changes = Box::pin(changes(&dir.join("config.toml")));
         assert_eq!(within(&mut changes, Duration::from_millis(300)), None);
         let theme = dir.join("themes/gruvbox.toml");

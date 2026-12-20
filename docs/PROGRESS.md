@@ -31,7 +31,7 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 - Done: config plus live reload; themes (`auto`, user files, and saving a file in `themes/` reloads it, D14); bundled JetBrains Mono with Menlo when the configured family is missing, Apple Color Emoji via cosmic-text (D13); 1-physical-pixel strokes, snapped row height, Powerline arrows; zoom remeasures before the paint; cursor, blink, padding, `--focused`. `FONT_SIZES` lives in `config`. Workspace `rust-version` is 1.88 (D15).
 - The fonts agent's worktree was reviewed and its renderer ported. Nothing was merged from that branch; the worktree can be deleted.
 - `--bench-startup`, `--bench-latency`, `--screenshot` and `--script` keep the window hidden. A normal launch still shows it.
-- Draw CPU (`myterm::render`, building quads and text, not the GPU): about 0.3 ms for a full screen of text, on x86_64 under Rosetta.
+- Draw CPU (`grammi::render`, building quads and text, not the GPU): about 0.3 ms for a full screen of text, on x86_64 under Rosetta.
 - Budgets were re-run, but the machine was busy (load ~11), so they do not replace an idle measurement. See the table. Still to ask: a native arm64 toolchain (D2), and installing tmux, htop and fzf for the M1 checks.
 
 ## M2 Look and feel (human checkpoint)
@@ -42,7 +42,7 @@ Read BRIEF.md first. This file says where work stands so a new session can pick 
 
 Waiting on the human. Smoke tests, at most 10:
 
-1. Launch `myterm`. The prompt is JetBrains Mono, and the theme follows macOS light/dark.
+1. Launch `grammi`. The prompt is JetBrains Mono, and the theme follows macOS light/dark.
 2. Run `ls`, then `vim` and `less`. Quit both.
 3. Cmd+=, Cmd+-, Cmd+0. The grid stays aligned after each zoom.
 4. In the config, set `font.family` to a name that is not installed and save. Text switches to Menlo.
@@ -95,7 +95,7 @@ Smoke tests, at most 10:
 4. Cmd+Shift+C copies the output of the last command, not the command itself.
 5. Cmd+K. Type part of an old command. Enter inserts it and does not run it.
 6. In the palette, choose "New tab". A tab opens; the command is not typed.
-7. Put `echo snippets` in `~/.config/myterm/snippets` and open Cmd+K again. It is listed as a snippet.
+7. Put `echo snippets` in `~/.config/grammi/snippets` and open Cmd+K again. It is listed as a snippet.
 8. A prompt that uses oh-my-zsh, Powerlevel10k or starship still draws, and the mark from step 2 still appears.
 
 ## M6 SSH
@@ -129,7 +129,7 @@ Smoke tests:
 
 ## M7 Performance and polish (human checkpoint)
 - [ ] Every budget measured; hot paths profiled
-- [ ] `.app` bundle: `scripts/bundle.sh` builds `target/release/myterm.app` with its Info.plist, so it opens without a Terminal window (a script, not `cargo-bundle`: nothing to install). Still missing: the icon
+- [ ] `.app` bundle: `scripts/bundle.sh` builds `target/release/grammi.app` with its Info.plist, so it opens without a Terminal window (a script, not `cargo-bundle`: nothing to install). Still missing: the icon
 - [ ] README: install, run, keybindings, config reference
 
 ## Budgets

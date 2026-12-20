@@ -22,7 +22,7 @@ pub fn install() -> io::Result<PathBuf> {
     if let Some(dir) = &*slot {
         return Ok(dir.clone());
     }
-    let dir = std::env::temp_dir().join(format!("myterm-shims-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("grammi-shims-{}", std::process::id()));
     fs::create_dir_all(&dir)?;
     for (name, body) in FILES {
         fs::write(dir.join(name), body)?;

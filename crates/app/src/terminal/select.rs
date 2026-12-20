@@ -3,10 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use myterm_core::Snapshot;
-use myterm_core::alacritty_terminal::index::{Column, Point, Side};
-use myterm_core::alacritty_terminal::selection::{Selection, SelectionType};
-use myterm_core::alacritty_terminal::term::viewport_to_point;
+use grammi_core::Snapshot;
+use grammi_core::alacritty_terminal::index::{Column, Point, Side};
+use grammi_core::alacritty_terminal::selection::{Selection, SelectionType};
+use grammi_core::alacritty_terminal::term::viewport_to_point;
 
 /// A click is another click of a run when it lands on the same cell this soon.
 const REPEAT: Duration = Duration::from_millis(400);
@@ -60,7 +60,7 @@ pub fn point(snapshot: &Snapshot, (col, row): (usize, usize)) -> Point {
 }
 
 /// Apply `select` to the terminal. The caller copies the snapshot afterwards.
-pub fn apply(term: &mut myterm_core::Term, snapshot: &Snapshot, select: Select) {
+pub fn apply(term: &mut grammi_core::Term, snapshot: &Snapshot, select: Select) {
     match select {
         Select::Begin {
             cell,
@@ -82,7 +82,7 @@ pub fn apply(term: &mut myterm_core::Term, snapshot: &Snapshot, select: Select) 
 
 #[cfg(test)]
 mod tests {
-    use myterm_core::{PaneSize, Terminal};
+    use grammi_core::{PaneSize, Terminal};
 
     use super::*;
 

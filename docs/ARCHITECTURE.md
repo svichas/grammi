@@ -6,9 +6,9 @@ A native macOS terminal in Rust. One process, no web views. Follows BRIEF.md §4
 
 | Directory | Package | Owns |
 |---|---|---|
-| `crates/core` | `myterm-core` | PTY spawn, reader and writer threads, OSC 133/7 scanner, `Terminal` (wraps `alacritty_terminal::Term`), `Snapshot`. No UI deps, no async runtime. |
-| `crates/features` | `myterm-features` | Command index (SQLite), zsh history import, fuzzy finder (`nucleo`), snippets, SSH hosts, git status (`/usr/bin/git`). |
-| `crates/app` | `myterm` (binary) | iced app: window, tabs, splits, rendering, input, clipboard, config, themes, palette UI. |
+| `crates/core` | `grammi-core` | PTY spawn, reader and writer threads, OSC 133/7 scanner, `Terminal` (wraps `alacritty_terminal::Term`), `Snapshot`. No UI deps, no async runtime. |
+| `crates/features` | `grammi-features` | Command index (SQLite), zsh history import, fuzzy finder (`nucleo`), snippets, SSH hosts, git status (`/usr/bin/git`). |
+| `crates/app` | `grammi` (binary) | iced app: window, tabs, splits, rendering, input, clipboard, config, themes, palette UI. |
 | `shell/zsh` | | ZDOTDIR shims and hooks (OSC 133 A/B/C/D, OSC 7). |
 | `assets` | | Bundled font, icon, default themes. |
 | `scripts` | | `check.sh` (review gate), bench scripts. |
@@ -17,7 +17,7 @@ Dependency direction: `app → features → core`, `app → core`. The public it
 
 ## Data flow
 
-1. **Spawn.** `Pane::spawn` starts `/bin/zsh -l` in a PTY with `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=myterm`. With integration on, `ZDOTDIR` points to a temp folder of shims (`.zshenv`, `.zprofile`, `.zshrc`, `.zlogin`); each sources the user's real file and restores the original `ZDOTDIR`; the `.zshrc` shim adds our hooks. User dotfiles are never written.
+1. **Spawn.** `Pane::spawn` starts `/bin/zsh -l` in a PTY with `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=grammi`. With integration on, `ZDOTDIR` points to a temp folder of shims (`.zshenv`, `.zprofile`, `.zshrc`, `.zlogin`); each sources the user's real file and restores the original `ZDOTDIR`; the `.zshrc` shim adds our hooks. User dotfiles are never written.
 2. **Hooks.** `add-zsh-hook` (never clobbers user hooks) emits OSC 133 A/B/C/D and OSC 7 (`file://host/path`). Must coexist with oh-my-zsh, Powerlevel10k and starship.
 3. **Reader thread, one per pane.** Reads the PTY in 64 KB chunks, scans OSC 133/7 itself (`alacritty_terminal` ignores them), feeds the bytes into the shared `Terminal` behind a `FairMutex`, and calls the pane's `EventSink` with events plus **one coalesced `Wakeup`** (re-armed by `Pane::update_snapshot`).
 4. **Writer thread, one per pane.** Keys, pastes and terminal replies (DA, DSR, color queries) go through a channel, so the UI never blocks on a full PTY.

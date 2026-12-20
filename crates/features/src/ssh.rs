@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn named_hosts_includes_and_globs_skip_patterns() {
-        let dir = std::env::temp_dir().join(format!("myterm-ssh-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("grammi-ssh-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("d")).unwrap();
         fs::write(
@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn a_quoted_include_and_a_continued_host_line() {
-        let dir = std::env::temp_dir().join(format!("myterm-ssh2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("grammi-ssh2-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let extra = dir.join("more config");

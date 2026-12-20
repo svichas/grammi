@@ -1,4 +1,4 @@
-//! `myterm-core`: PTY spawn, reader loop, OSC scanner and terminal-state wrapper.
+//! `grammi-core`: PTY spawn, reader loop, OSC scanner and terminal-state wrapper.
 //!
 //! No UI dependencies and no async runtime: plain threads plus channels.
 //!
@@ -38,9 +38,9 @@ mod pty;
 mod shims;
 
 /// Hyperlink on column 0 of a prompt line. Not a URL, so Cmd+click ignores it.
-pub const PROMPT_URI: &str = "myterm://prompt";
+pub const PROMPT_URI: &str = "grammi://prompt";
 /// Same cell, after the command exits non-zero.
-pub const FAILED_URI: &str = "myterm://fail";
+pub const FAILED_URI: &str = "grammi://fail";
 
 /// The `alacritty_terminal` state behind a [`Terminal`]. Use it for selection,
 /// scrolling the viewport and search; never hold it longer than needed.
@@ -94,7 +94,7 @@ pub struct PaneConfig {
     /// Working directory. `None` means `$HOME`.
     pub cwd: Option<PathBuf>,
     /// Extra environment. Core always sets `TERM=xterm-256color`,
-    /// `COLORTERM=truecolor`, `TERM_PROGRAM=myterm` and a UTF-8 `LANG` if unset.
+    /// `COLORTERM=truecolor`, `TERM_PROGRAM=grammi` and a UTF-8 `LANG` if unset.
     pub env: Vec<(String, String)>,
     pub size: PaneSize,
     /// Scrollback cap in lines. Default 10,000.
@@ -306,7 +306,7 @@ impl Terminal {
         if cell.hyperlink().is_some() {
             return;
         }
-        cell.set_hyperlink(Some(Hyperlink::new(Some("myterm"), PROMPT_URI.to_owned())));
+        cell.set_hyperlink(Some(Hyperlink::new(Some("grammi"), PROMPT_URI.to_owned())));
     }
 
     fn fail_last_prompt(&mut self) {
@@ -324,7 +324,7 @@ impl Terminal {
             return;
         };
         self.term.grid_mut()[Line(line)][Column(0)]
-            .set_hyperlink(Some(Hyperlink::new(Some("myterm"), FAILED_URI.to_owned())));
+            .set_hyperlink(Some(Hyperlink::new(Some("grammi"), FAILED_URI.to_owned())));
     }
 
     /// Prompt lines in grid coordinates, top to bottom. `failed` is a non-zero exit.

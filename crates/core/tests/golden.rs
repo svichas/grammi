@@ -3,11 +3,11 @@
 use std::fmt::Write;
 use std::time::Duration;
 
-use myterm_core::alacritty_terminal::grid::Scroll;
-use myterm_core::alacritty_terminal::term::cell::Cell;
-use myterm_core::alacritty_terminal::term::color::{COUNT, Colors};
-use myterm_core::alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Rgb};
-use myterm_core::{PaneSize, Snapshot, Terminal};
+use grammi_core::alacritty_terminal::grid::Scroll;
+use grammi_core::alacritty_terminal::term::cell::Cell;
+use grammi_core::alacritty_terminal::term::color::{COUNT, Colors};
+use grammi_core::alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, NamedColor, Rgb};
+use grammi_core::{PaneSize, Snapshot, Terminal};
 
 fn size(cols: u16, rows: u16) -> PaneSize {
     PaneSize {

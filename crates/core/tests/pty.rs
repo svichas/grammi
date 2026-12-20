@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
-use myterm_core::{Pane, PaneConfig, PaneEvent, PaneSize, ShellEvent, Snapshot};
+use grammi_core::{Pane, PaneConfig, PaneEvent, PaneSize, ShellEvent, Snapshot};
 
 fn spawn(program: &str, args: &[&str]) -> (Pane, Receiver<PaneEvent>) {
     let (tx, rx) = crossbeam_channel::unbounded();
@@ -87,7 +87,7 @@ fn wakeups_wait_for_the_ui_to_copy() {
 
 #[test]
 fn zsh_integration_reports_the_prompt_and_the_folder() {
-    let dir = std::env::temp_dir().join(format!("myterm-zsh-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("grammi-zsh-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // /var is a symlink to /private/var; zsh reports the real path.
     let dir = std::fs::canonicalize(&dir).unwrap();

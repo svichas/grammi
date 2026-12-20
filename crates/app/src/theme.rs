@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
+use grammi_core::alacritty_terminal::vte::ansi::Rgb;
 use iced::theme::Mode;
-use myterm_core::alacritty_terminal::vte::ansi::Rgb;
 use serde::Deserialize;
 
 /// A theme's colors. Program-set colors (OSC 4/10/11/12) win over these.

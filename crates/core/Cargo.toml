@@ -1,6 +1,6 @@
 [package]
-name = "myterm-core"
-description = "PTY, reader loop, OSC scanner and terminal state for myterm. No UI dependencies."
+name = "grammi-core"
+description = "PTY, reader loop, OSC scanner and terminal state for grammi. No UI dependencies."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,4 +1,4 @@
-//! `myterm-features`: command index, history import, fuzzy search, snippets,
+//! `grammi-features`: command index, history import, fuzzy search, snippets,
 //! SSH hosts and git status. Heavy work (SQLite writes, history import, matching) runs on
 //! background threads; nothing here blocks the UI thread except
 //! [`CommandIndex::recent`], which waits for the index thread to answer.
@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn snippets_skip_blanks_and_comments() {
-        let dir = std::env::temp_dir().join(format!("myterm-snip-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("grammi-snip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("snippets");
         std::fs::write(&path, "# note\n\ngit status\n").unwrap();

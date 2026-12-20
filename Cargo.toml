@@ -9,8 +9,8 @@ rust-version = "1.88"
 publish = false
 
 [workspace.dependencies]
-myterm-core = { path = "crates/core" }
-myterm-features = { path = "crates/features" }
+grammi-core = { path = "crates/core" }
+grammi-features = { path = "crates/features" }
 alacritty_terminal = "0.26"
 iced = { version = "0.14", default-features = false, features = ["wgpu", "thread-pool", "crisp", "web-colors", "advanced", "canvas"] }
 crossbeam-channel = "0.5"

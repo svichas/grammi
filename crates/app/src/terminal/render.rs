@@ -16,16 +16,16 @@
 use std::f32::consts::TAU;
 use std::time::Instant;
 
+use grammi_core::Snapshot;
+use grammi_core::alacritty_terminal::index::{Column, Point as GridPoint};
+use grammi_core::alacritty_terminal::term::cell::{Cell, Flags};
+use grammi_core::alacritty_terminal::term::viewport_to_point;
+use grammi_core::alacritty_terminal::vte::ansi::{self, CursorShape, NamedColor};
 use iced::advanced::renderer::{Quad, Renderer as _};
 use iced::advanced::text::{self, Paragraph as _, Renderer as _};
 use iced::alignment::Vertical;
 use iced::font::{Style, Weight};
 use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, border};
-use myterm_core::Snapshot;
-use myterm_core::alacritty_terminal::index::{Column, Point as GridPoint};
-use myterm_core::alacritty_terminal::term::cell::{Cell, Flags};
-use myterm_core::alacritty_terminal::term::viewport_to_point;
-use myterm_core::alacritty_terminal::vte::ansi::{self, CursorShape, NamedColor};
 
 use super::link;
 
@@ -210,7 +210,7 @@ pub fn draw(
         );
     }
     let micros = start.elapsed().as_micros() as u64;
-    tracing::debug!(target: "myterm::render", micros, "draw");
+    tracing::debug!(target: "grammi::render", micros, "draw");
 }
 
 fn fill(renderer: &mut Renderer, bounds: Rectangle, color: Color) {

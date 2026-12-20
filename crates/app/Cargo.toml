@@ -1,5 +1,5 @@
 [package]
-name = "myterm"
+name = "grammi"
 description = "A fast, minimal macOS terminal."
 version.workspace = true
 edition.workspace = true
@@ -7,8 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-myterm-core.workspace = true
-myterm-features.workspace = true
+grammi-core.workspace = true
+grammi-features.workspace = true
 iced.workspace = true
 notify.workspace = true
 tracing.workspace = true
