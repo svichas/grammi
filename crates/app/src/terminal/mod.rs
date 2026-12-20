@@ -95,6 +95,13 @@ impl Look {
     }
 }
 
+/// A label at the right end of the cursor's row: the git branch, while at a prompt.
+pub struct Pill {
+    pub label: String,
+    pub ink: iced::Color,
+    pub fill: iced::Color,
+}
+
 pub struct View<'a> {
     /// Which shell this view draws. Resize and focus messages carry it.
     id: u64,
@@ -113,6 +120,7 @@ pub struct View<'a> {
     keyboard: bool,
     /// Viewport rows whose command exited non-zero.
     failed: &'a [usize],
+    pill: Option<Pill>,
     settings: Settings,
     look: &'a Look,
 }
@@ -129,6 +137,7 @@ impl<'a> View<'a> {
         focused: bool,
         keyboard: bool,
         failed: &'a [usize],
+        pill: Option<Pill>,
         settings: Settings,
         look: &'a Look,
     ) -> Self {
@@ -142,6 +151,7 @@ impl<'a> View<'a> {
             focused,
             keyboard,
             failed,
+            pill,
             settings,
             look,
         }
@@ -261,6 +271,7 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
             self.scale,
             self.dim,
             self.failed,
+            self.pill.as_ref(),
         );
     }
 }

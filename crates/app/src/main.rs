@@ -254,6 +254,8 @@ struct Slot {
     git: Option<GitStatus>,
     /// Counts the questions put to git, so a late answer to an old one is dropped.
     git_asked: u64,
+    /// The shell is waiting at a prompt (OSC 133 B, until C).
+    prompting: bool,
 }
 
 #[derive(Clone)]
@@ -461,9 +463,15 @@ impl App {
                 } else if !self.args.unattended() {
                     self.index_pending.push((id, event.clone()));
                 }
-                if let ShellEvent::Cwd { host, path } = event
-                    && let Some(slot) = self.slots.get_mut(&id)
-                {
+                let Some(slot) = self.slots.get_mut(&id) else {
+                    return Task::none();
+                };
+                match event {
+                    ShellEvent::CommandStart => slot.prompting = true,
+                    ShellEvent::OutputStart { .. } => slot.prompting = false,
+                    _ => {}
+                }
+                if let ShellEvent::Cwd { host, path } = event {
                     let local = local_host();
                     slot.host = host.filter(|host| local.as_ref() != Some(host));
                     slot.cwd = Some(path);
@@ -1173,6 +1181,7 @@ impl App {
                 failed: Vec::new(),
                 git: None,
                 git_asked: 0,
+                prompting: false,
             },
         );
         self.share_palette();
@@ -1311,6 +1320,14 @@ impl App {
                 return pane_grid::Content::new(text(""));
             };
             let active = pane == focus;
+            let pill = slot.git.as_ref().filter(|_| slot.prompting).map(|git| {
+                let (ink, fill) = git_colors(git, &self.look.theme);
+                terminal::Pill {
+                    label: git_label(git),
+                    ink,
+                    fill,
+                }
+            });
             pane_grid::Content::new(terminal::View::new(
                 *id,
                 active,
@@ -1321,6 +1338,7 @@ impl App {
                 self.focused && active,
                 self.palette.is_none(),
                 &slot.failed,
+                pill,
                 self.settings,
                 &self.look,
             ))
@@ -1340,10 +1358,6 @@ impl App {
         let bar = mix(theme.background, theme.foreground, 0.045);
         let mut tabs = self.tab_buttons(ink, quiet, chip);
         tabs.push(tab_press("+", quiet, Message::Action(Action::NewTab)).into());
-        if let Some(git) = self.slot().and_then(|slot| slot.git.as_ref()) {
-            tabs.push(iced::widget::space::horizontal().into());
-            tabs.push(text(git_label(git)).size(12).color(quiet).into());
-        }
         container(
             row(tabs)
                 .spacing(2)
@@ -1387,9 +1401,25 @@ impl App {
                 if self.tab_remote(index) {
                     items.push(text("●").size(9).color(rgb(self.look.theme.ansi[4])).into());
                 }
-                items.push(
-                    tab_press(label, color, Message::Action(Action::Tab(index as u8 + 1))).into(),
-                );
+                let select = Message::Action(Action::Tab(index as u8 + 1));
+                items.push(tab_press(label, color, select.clone()).into());
+                let tab = &self.desk.tabs[index];
+                let slot = tab.grid.get(tab.focus).and_then(|id| self.slots.get(id));
+                if let Some(git) = slot.and_then(|slot| slot.git.as_ref()) {
+                    let (ink, fill) = git_colors(git, &self.look.theme);
+                    items.push(
+                        button(text(git_label(git)).size(12))
+                            .padding([1, 8])
+                            .style(move |_theme, _status| button::Style {
+                                text_color: ink,
+                                background: Some(fill.into()),
+                                border: iced::border::rounded(10),
+                                ..button::Style::default()
+                            })
+                            .on_press(select)
+                            .into(),
+                    );
+                }
                 if self.hover == Some(index) {
                     items.push(tab_press("×", quiet, Message::CloseTab(index)).into());
                 }
@@ -1476,6 +1506,12 @@ fn git_label(git: &GitStatus) -> String {
         label += &format!(" ↓{}", git.behind);
     }
     label
+}
+
+/// Ink and fill of the branch pill: green when clean, yellow with changes, on a tint of itself.
+fn git_colors(git: &GitStatus, theme: &Theme) -> (iced::Color, iced::Color) {
+    let color = theme.ansi[if git.dirty { 3 } else { 2 }];
+    (rgb(color), mix(theme.background, color, 0.2))
 }
 
 fn settings(config: &Config) -> Settings {

@@ -29,7 +29,7 @@ use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, border};
 
 use super::link;
 
-use super::{Look, colors};
+use super::{Look, Pill, colors};
 
 /// One cell in logical pixels, measured from the font. The height is rounded to whole
 /// physical pixels so every row looks the same; the width stays the font's advance,
@@ -54,6 +54,7 @@ pub fn draw(
     scale: f32,
     dim: bool,
     failed: &[usize],
+    pill: Option<&Pill>,
 ) {
     let start = Instant::now();
     let (palette, theme) = (&snapshot.colors, &look.theme);
@@ -197,6 +198,34 @@ pub fn draw(
                 run.fg,
                 bounds,
             );
+        }
+        // `snapshot.cursor`, not the blinking one: the pill must not blink with it.
+        if let Some(pill) = pill.filter(|_| snapshot.cursor.is_some_and(|k| k.row == row)) {
+            // One cell of padding each side.
+            // shortcut: counts chars as cells; measure the text if wide branch names overflow.
+            let n = pill.label.chars().count() + 2;
+            // Only over blank cells, with one more blank before it: typed text hides the pill.
+            let free = cells.len().checked_sub(n + 1).map(|from| &cells[from..]);
+            if free.is_some_and(|cells| cells.iter().all(|c| c.c == ' ')) {
+                let (left, inset) = (x(cells.len() - n), cell.height * 0.08);
+                let height = cell.height - 2.0 * inset;
+                let quad = Quad {
+                    bounds: Rectangle::new(
+                        Point::new(left, y + inset),
+                        Size::new(x(cells.len()) - left, height),
+                    ),
+                    border: border::rounded(height / 2.0),
+                    ..Quad::default()
+                };
+                renderer.fill_quad(quad, pill.fill);
+                let middle = bounds.x + (cells.len() as f32 - n as f32 / 2.0) * cell.width;
+                renderer.fill_text(
+                    text(pill.label.clone(), look.font, look),
+                    Point::new(middle, y),
+                    pill.ink,
+                    bounds,
+                );
+            }
         }
     }
     if dim {

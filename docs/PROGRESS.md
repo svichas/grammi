@@ -115,17 +115,19 @@ Smoke tests, at most 10:
 6. From vim on that server, copy a line. It lands on the macOS clipboard.
 
 ## Git (added on request, 2026-12-18)
-- [x] Branch, `*` for changes and `↑n ↓n` at the right of the title strip, for the focused pane (D20)
+- [x] Branch, `*` for changes and `↑n ↓n` in a pill beside the tab's label, green when clean and yellow with changes (D20)
+- [x] The same pill at the right end of the line being typed, hidden when text reaches it (D20)
 - [x] Cmd+K lists the other local branches as `git switch <branch>` (inserted, not run)
 
 Needs shell integration (OSC 7), so nothing shows with `shell.integration = false` or in a remote pane.
 
 Smoke tests:
 
-1. `cd` into a repository. The branch appears at the top right. `cd ~` and it goes.
-2. `touch x`. The branch gains `*`. `rm x` and it is gone at the next prompt.
+1. `cd` into a repository. The branch appears in green beside the tab's label. `cd ~` and it goes.
+2. `touch x`. The branch turns yellow and gains `*`. `rm x` and it is gone at the next prompt.
 3. `git switch -c try`. The label follows.
-4. Cmd+K, type part of another branch's name, Enter. `git switch <branch>` is typed and not run.
+4. At a prompt in a repository, the pill is also at the right end of that line. Run `sleep 3` and it is gone until the next prompt.
+5. Cmd+K, type part of another branch's name, Enter. `git switch <branch>` is typed and not run.
 
 ## M7 Performance and polish (human checkpoint)
 - [ ] Every budget measured; hot paths profiled
