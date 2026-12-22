@@ -8,7 +8,8 @@ All configurable (config format lands in M2).
 | Close pane (or tab if last pane) | Cmd+W |
 | Go to tab 1–9 | Cmd+1 … Cmd+9 |
 | Previous / next tab | Cmd+Shift+[ / Cmd+Shift+] |
-| Rename tab | Cmd+Shift+R or double-click tab |
+| Rename tab | Cmd+Shift+R or double-click tab. Enter or a click on a tab or pane keeps the name, Esc drops it, an empty name brings back the automatic one |
+| Search tabs | Cmd+Shift+A or click the box over the list. Enter goes to the first match, Esc clears |
 | Split right / split down | Cmd+D / Cmd+Shift+D |
 | Move focus between panes | Cmd+Option+Arrows |
 | Zoom pane | Cmd+Shift+Enter |

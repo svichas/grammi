@@ -213,7 +213,8 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
             Event::Window(window::Event::Rescaled(scale)) => shell.publish(Message::Scale(*scale)),
             Event::Window(window::Event::Focused) => shell.publish(Message::Focused(true)),
             Event::Window(window::Event::Unfocused) => shell.publish(Message::Focused(false)),
-            Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+            // Every pane sees every press; only the one under the pointer takes focus.
+            Event::Mouse(mouse::Event::ButtonPressed(_)) if cursor.is_over(layout.bounds()) => {
                 shell.publish(Message::Focus(self.id));
             }
             _ => {}
@@ -221,8 +222,9 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
         if !self.active {
             return;
         }
-        // The palette owns the keyboard; the shell still gets the mouse.
-        if !self.keyboard && matches!(event, Event::Keyboard(_)) {
+        // The palette owns the keyboard, and a key that a text box earlier in the tree took
+        // (tab search, rename, find) is not typed too. The shell still gets the mouse.
+        if (!self.keyboard || shell.is_event_captured()) && matches!(event, Event::Keyboard(_)) {
             return;
         }
         let cell = state.cell;

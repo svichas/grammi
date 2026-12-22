@@ -49,6 +49,12 @@ impl Desk {
         *tab.grid.get(tab.focus).expect("focused pane")
     }
 
+    /// The tab that holds shell `id`.
+    pub fn tab_of(&self, id: u64) -> Option<usize> {
+        let holds = |tab: &Tab| tab.grid.iter().any(|(_, shell)| *shell == id);
+        self.tabs.iter().position(holds)
+    }
+
     pub fn new_tab(&mut self, id: u64) {
         let (grid, focus) = pane_grid::State::new(id);
         self.tabs.push(Tab {
@@ -185,6 +191,10 @@ mod tests {
         desk.split(Axis::Vertical, 3);
         desk.new_tab(4);
         desk.select(1);
+        assert_eq!(
+            (desk.tab_of(3), desk.tab_of(4), desk.tab_of(9)),
+            (Some(1), Some(2), None)
+        );
         // A shell exits behind the current tab, or beside the focused pane: only its pane goes.
         assert!(matches!(desk.close(4), Some(Closed::Shells(ids)) if ids == [4]));
         assert!(matches!(desk.close(2), Some(Closed::Shells(ids)) if ids == [2]));

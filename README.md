@@ -3,7 +3,7 @@
 A fast, minimal macOS terminal written in Rust. It runs your zsh in a single native process with no web views. It's built on `alacritty_terminal` and `iced` (wgpu/Metal).
 
 - Truecolor, all the usual text styles, crisp Retina text, emoji and CJK fallback
-- Tabs and split panes, which open in the current folder
+- Tabs in a searchable sidebar, renamed in place, and split panes; both open in the current folder
 - Command palette (Cmd+K) for shell history, snippets, app actions, SSH hosts and git branches
 - Search in scrollback, clickable links, OSC 52 clipboard, prompt-to-prompt jumps
 - Auto light/dark theme, user themes, and a TOML config that reloads when you save it

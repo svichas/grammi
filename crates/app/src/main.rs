@@ -36,7 +36,10 @@ use iced::futures::{Stream, StreamExt, stream};
 use iced::keyboard::key::Named;
 use iced::theme::Mode;
 use iced::widget::pane_grid::{self, Axis, Direction};
-use iced::widget::{Id, Stack, button, column, container, mouse_area, row, text, text_input};
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    Id, Stack, button, column, container, mouse_area, row, scrollable, text, text_input,
+};
 use iced::{Element, Fill, Padding, Size, Subscription, Task, keyboard, window};
 use tracing_subscriber::EnvFilter;
 
@@ -46,6 +49,11 @@ use theme::Theme;
 
 /// Half a blink period.
 const BLINK: Duration = Duration::from_millis(530);
+/// Width of the tab list on the left, in logical pixels.
+const SIDEBAR: f32 = 200.0;
+/// Height of the merged title bar, which the tab bar used to fill. The terminal and the tab
+/// list start below it: AppKit may take a press there to move or zoom the window.
+const TITLE_BAR: f32 = 32.0;
 /// The bundled JetBrains Mono (OFL, `assets/fonts`), the default font.
 const FONTS: [&[u8]; 4] = [
     include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf"),
@@ -156,6 +164,8 @@ pub enum Action {
     /// Zoom the focused pane, or restore it.
     ZoomPane,
     Rename,
+    /// Put the keyboard in the search box over the tab list.
+    SearchTabs,
     /// Open or close the command palette.
     Palette,
     PromptPrev,
@@ -180,6 +190,7 @@ impl Action {
             "split_down" => Action::SplitDown,
             "zoom_pane" => Action::ZoomPane,
             "rename" => Action::Rename,
+            "search_tabs" => Action::SearchTabs,
             "palette" => Action::Palette,
             "prompt_prev" => Action::PromptPrev,
             "prompt_next" => Action::PromptNext,
@@ -206,8 +217,12 @@ struct App {
     hover: Option<usize>,
     /// Tab being dragged to reorder.
     dragging: Option<usize>,
-    renaming: bool,
+    /// A shell in the tab whose name box is open. The tab is found by it, so the box stays
+    /// with its tab when tabs move or close.
+    renaming: Option<u64>,
     rename_text: String,
+    /// The tab search box. The sidebar lists only the tabs that match it.
+    tab_query: String,
     scale: f32,
     /// The window has keyboard focus.
     focused: bool,
@@ -276,12 +291,20 @@ enum Message {
     /// The pointer went down in this shell.
     Focus(u64),
     TabHover(Option<usize>),
+    /// The pointer left this tab's row. Rows report it in any order around the next
+    /// row's [`Message::TabHover`], so it clears only its own row.
+    TabLeave(usize),
     TabDrag(usize),
     TabEnter(usize),
     TabDrop,
     CloseTab(usize),
     RenameText(String),
     RenameSubmit,
+    TabQuery(String),
+    /// Enter in the tab search: go to the first match.
+    TabGo,
+    /// Esc, also when a text box took it: drops a rename, else clears the tab search.
+    Escape,
     Scale(f32),
     /// The window gained (`true`) or lost keyboard focus.
     Focused(bool),
@@ -345,8 +368,9 @@ impl App {
             next_id: 2,
             hover: None,
             dragging: None,
-            renaming: false,
+            renaming: None,
             rename_text: String::new(),
+            tab_query: String::new(),
             scale: 1.0,
             focused: true,
             has_output: false,
@@ -489,12 +513,26 @@ impl App {
             Message::Pane(id, PaneEvent::Exited(_)) => return self.close(id),
             Message::Pane(_, PaneEvent::ClipboardStore(text)) => return clipboard::write(text),
             Message::Pane(_, _) => {}
-            Message::Focus(id) => self.focus_id(id),
+            Message::Focus(id) => {
+                self.end_rename(true);
+                self.focus_id(id);
+            }
             Message::SplitResize(event) => {
                 self.desk.tab_mut().grid.resize(event.split, event.ratio)
             }
             Message::TabHover(index) => self.hover = index,
-            Message::TabDrag(index) => self.dragging = Some(index),
+            Message::TabLeave(index) => {
+                if self.hover == Some(index) {
+                    self.hover = None;
+                }
+            }
+            // A press on a row selects its tab and may start a drag. It ends a rename, as a
+            // click away from the box does in Finder.
+            Message::TabDrag(index) => {
+                self.end_rename(true);
+                self.desk.select(index);
+                self.dragging = Some(index);
+            }
             Message::TabEnter(index) => {
                 if let Some(from) = self.dragging {
                     self.desk.swap_tabs(from, index);
@@ -507,11 +545,22 @@ impl App {
                 return self.closed(closed);
             }
             Message::RenameText(text) => self.rename_text = text,
-            Message::RenameSubmit => {
-                let text = self.rename_text.trim().to_owned();
-                self.desk.tab_mut().name = (!text.is_empty()).then_some(text);
-                self.renaming = false;
+            Message::RenameSubmit => self.end_rename(true),
+            Message::TabQuery(query) => self.tab_query = query,
+            Message::TabGo => {
+                if !self.tab_query.trim().is_empty()
+                    && let Some(&index) = self.shown_tabs().first()
+                {
+                    self.desk.select(index);
+                }
+                self.tab_query.clear();
+                // Back to the shell.
+                return iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                );
             }
+            Message::Escape if self.renaming.is_some() => self.end_rename(false),
+            Message::Escape => self.tab_query.clear(),
             Message::Select(select) => return self.select(select),
             Message::Link(cell) => self.open_link(cell),
             Message::Pasted(text) => return self.pasted(text.unwrap_or_default()),
@@ -711,10 +760,14 @@ impl App {
             Action::Focus(direction) => self.desk.focus_neighbor(direction),
             Action::ZoomPane => self.desk.zoom(),
             Action::Rename => {
+                self.end_rename(true);
                 self.rename_text = self.tab_label(self.desk.current);
-                self.renaming = true;
-                return iced::widget::operation::focus(Id::new("rename"));
+                self.renaming = Some(self.desk.focused_id());
+                // Selected, so typing replaces the name.
+                return iced::widget::operation::focus(Id::new("rename"))
+                    .chain(iced::widget::operation::select_all(Id::new("rename")));
             }
+            Action::SearchTabs => return iced::widget::operation::focus(Id::new("tab_search")),
             Action::Find => {
                 self.find = match self.find.take() {
                     Some(_) => None,
@@ -1071,6 +1124,34 @@ impl App {
         "grammi".into()
     }
 
+    /// The git status of this tab's focused pane.
+    fn tab_git(&self, index: usize) -> Option<&GitStatus> {
+        let tab = &self.desk.tabs[index];
+        self.slots.get(tab.grid.get(tab.focus)?)?.git.as_ref()
+    }
+
+    /// The tabs the sidebar lists: those whose label or branch has the search text in it.
+    fn shown_tabs(&self) -> Vec<usize> {
+        (0..self.desk.tabs.len())
+            .filter(|&index| {
+                let branch = self.tab_git(index).map_or("", |git| git.branch.as_str());
+                tab_matches(&self.tab_query, &[&self.tab_label(index), branch])
+            })
+            .collect()
+    }
+
+    /// Close the name box. `save` keeps what was typed; an empty name brings back the
+    /// automatic title.
+    fn end_rename(&mut self, save: bool) {
+        let Some(index) = self.renaming.take().and_then(|id| self.desk.tab_of(id)) else {
+            return;
+        };
+        if save {
+            let text = self.rename_text.trim().to_owned();
+            self.desk.tabs[index].name = (!text.is_empty()).then_some(text);
+        }
+    }
+
     /// The focused pane of this tab was started with ssh, or a remote OSC 7 arrived.
     fn tab_remote(&self, index: usize) -> bool {
         let tab = &self.desk.tabs[index];
@@ -1250,12 +1331,10 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         let padding = self.config.window.padding;
-        // The title strip holds the +, so the terminal starts under it.
         let terminal = container(self.grid())
             .padding(Padding::new(padding))
             .height(Fill);
         let mut parts = Vec::new();
-        parts.push(self.tab_bar());
         if let Some(find) = &self.find {
             parts.push(find_bar(find, padding));
         }
@@ -1266,7 +1345,13 @@ impl App {
         if let Some(error) = &self.error {
             parts.push(notice(error, padding, &self.look));
         }
-        let body = column(parts);
+        // The sidebar comes before the terminal, so a key its text boxes take is captured
+        // before the terminal sees it.
+        let main = column(parts).padding(Padding {
+            top: TITLE_BAR,
+            ..Padding::ZERO
+        });
+        let body = row![self.sidebar(), main];
         match &self.palette {
             Some(palette) => {
                 Stack::with_children([body.into(), palette::view(palette, &self.look)])
@@ -1290,6 +1375,9 @@ impl App {
         ];
         if self.palette.is_some() {
             subscriptions.push(keyboard::listen().filter_map(palette_key));
+        }
+        if self.renaming.is_some() || !self.tab_query.is_empty() {
+            subscriptions.push(iced::event::listen_with(escape));
         }
         let blinking = self.focused
             && self
@@ -1348,106 +1436,123 @@ impl App {
         .into()
     }
 
-    fn tab_bar(&self) -> Element<'_, Message> {
+    /// The tabs as a list down the left: a search box under the traffic lights, one row per
+    /// tab that matches it, and a row that opens a new tab.
+    fn sidebar(&self) -> Element<'_, Message> {
+        let theme = &self.look.theme;
+        let bar = mix(theme.background, theme.foreground, 0.045);
+        let search = text_input("Search tabs", &self.tab_query)
+            .id(Id::new("tab_search"))
+            .on_input(Message::TabQuery)
+            .on_submit(Message::TabGo)
+            .padding([4, 8])
+            .size(13);
+        let mut rows = self.tab_rows();
+        rows.push(
+            tab_press(
+                "+ New tab",
+                rgb(theme.ansi[8]),
+                Message::Action(Action::NewTab),
+            )
+            .padding([4, 8])
+            .into(),
+        );
+        container(column![search, scrollable(column(rows).spacing(2)).height(Fill)].spacing(8))
+            .width(SIDEBAR)
+            .height(Fill)
+            // The traffic lights sit in the merged title bar above.
+            .padding(Padding {
+                top: TITLE_BAR + 4.0,
+                right: 8.0,
+                bottom: 8.0,
+                left: 8.0,
+            })
+            .style(move |_| container::Style {
+                background: Some(bar.into()),
+                ..container::Style::default()
+            })
+            .into()
+    }
+
+    /// One row per listed tab: the label, with the branch pill under it. Pressing a row selects
+    /// its tab, dragging it reorders, and a double-click opens the name box in its place.
+    fn tab_rows(&self) -> Vec<Element<'_, Message>> {
         let theme = &self.look.theme;
         let (ink, quiet, chip) = (
             rgb(theme.foreground),
             rgb(theme.ansi[8]),
             mix(theme.background, theme.foreground, 0.08),
         );
-        let bar = mix(theme.background, theme.foreground, 0.045);
-        let mut tabs = self.tab_buttons(ink, quiet, chip);
-        tabs.push(tab_press("+", quiet, Message::Action(Action::NewTab)).into());
-        container(
-            row(tabs)
-                .spacing(2)
-                .align_y(iced::alignment::Vertical::Center),
-        )
-        .width(Fill)
-        .height(32)
-        // The traffic lights sit in the left of the merged title bar.
-        .padding(Padding {
-            left: 76.0,
-            right: 8.0,
-            ..Padding::ZERO
-        })
-        .style(move |_| container::Style {
-            background: Some(bar.into()),
-            ..container::Style::default()
-        })
-        .into()
-    }
-
-    fn tab_buttons(
-        &self,
-        ink: iced::Color,
-        quiet: iced::Color,
-        chip: iced::Color,
-    ) -> Vec<Element<'_, Message>> {
-        let mut tabs = Vec::new();
-        for index in 0..self.desk.tabs.len() {
+        let renamed = self.renaming.and_then(|id| self.desk.tab_of(id));
+        let mut rows = Vec::new();
+        for index in self.shown_tabs() {
             let current = index == self.desk.current;
-            let label = self.tab_label(index);
-            let body: Element<_> = if current && self.renaming {
+            let body: Element<_> = if renamed == Some(index) {
                 text_input("Name", &self.rename_text)
                     .id(Id::new("rename"))
                     .on_input(Message::RenameText)
                     .on_submit(Message::RenameSubmit)
-                    .width(120)
+                    .padding([2, 4])
+                    .size(13)
                     .into()
             } else {
-                let color = if current { ink } else { quiet };
-                let mut items = Vec::new();
+                let mut line = Vec::new();
                 if self.tab_remote(index) {
-                    items.push(text("●").size(9).color(rgb(self.look.theme.ansi[4])).into());
+                    line.push(text("●").size(9).color(rgb(theme.ansi[4])).into());
                 }
-                let select = Message::Action(Action::Tab(index as u8 + 1));
-                items.push(tab_press(label, color, select.clone()).into());
-                let tab = &self.desk.tabs[index];
-                let slot = tab.grid.get(tab.focus).and_then(|id| self.slots.get(id));
-                if let Some(git) = slot.and_then(|slot| slot.git.as_ref()) {
-                    let (ink, fill) = git_colors(git, &self.look.theme);
-                    items.push(
-                        button(text(git_label(git)).size(12))
-                            .padding([1, 8])
-                            .style(move |_theme, _status| button::Style {
-                                text_color: ink,
+                let label = text(self.tab_label(index))
+                    .size(13)
+                    .color(if current { ink } else { quiet })
+                    .wrapping(Wrapping::None);
+                line.push(container(label).width(Fill).clip(true).into());
+                if self.hover == Some(index) {
+                    line.push(tab_press("×", quiet, Message::CloseTab(index)).into());
+                }
+                let mut lines = vec![
+                    row(line)
+                        .spacing(4)
+                        .align_y(iced::alignment::Vertical::Center)
+                        .into(),
+                ];
+                if let Some(git) = self.tab_git(index) {
+                    let (ink, fill) = git_colors(git, theme);
+                    let label = text(git_label(git))
+                        .size(11)
+                        .color(ink)
+                        .wrapping(Wrapping::None);
+                    lines.push(
+                        container(label)
+                            .padding([1, 6])
+                            .clip(true)
+                            .style(move |_| container::Style {
                                 background: Some(fill.into()),
-                                border: iced::border::rounded(10),
-                                ..button::Style::default()
+                                border: iced::border::rounded(8),
+                                ..container::Style::default()
                             })
-                            .on_press(select)
                             .into(),
                     );
                 }
-                if self.hover == Some(index) {
-                    items.push(tab_press("×", quiet, Message::CloseTab(index)).into());
-                }
-                row(items)
-                    .spacing(4)
-                    .align_y(iced::alignment::Vertical::Center)
-                    .into()
+                column(lines).spacing(3).into()
             };
             let fill = current.then_some(chip);
-            tabs.push(
-                mouse_area(
-                    container(body)
-                        .padding([3, 8])
-                        .style(move |_| container::Style {
-                            background: fill.map(Into::into),
-                            border: iced::border::rounded(6),
-                            ..container::Style::default()
-                        }),
-                )
+            rows.push(
+                mouse_area(container(body).width(Fill).padding([4, 8]).style(move |_| {
+                    container::Style {
+                        background: fill.map(Into::into),
+                        border: iced::border::rounded(6),
+                        ..container::Style::default()
+                    }
+                }))
                 .on_press(Message::TabDrag(index))
                 .on_enter(Message::TabHover(Some(index)))
+                .on_exit(Message::TabLeave(index))
                 .on_move(move |_| Message::TabEnter(index))
                 .on_release(Message::TabDrop)
                 .on_double_click(Message::Action(Action::Rename))
                 .into(),
             );
         }
-        tabs
+        rows
     }
 
     fn style(&self, _theme: &iced::Theme) -> iced::theme::Style {
@@ -1614,8 +1719,9 @@ fn tab_press<'a>(
     color: iced::Color,
     message: Message,
 ) -> iced::widget::Button<'a, Message> {
+    // No vertical padding: the × that shows on hover must not make its row taller.
     button(text(label).size(13))
-        .padding([2, 4])
+        .padding([0, 4])
         .style(move |_theme, _status| button::Style {
             text_color: color,
             background: None,
@@ -1650,6 +1756,25 @@ fn palette_key(event: keyboard::Event) -> Option<Message> {
         keyboard::Key::Named(Named::Enter) if modifiers.shift() => Some(Message::PaletteSplit),
         _ => None,
     }
+}
+
+/// Esc, including one a text box took to drop its focus, so it also closes the name box.
+fn escape(event: iced::Event, _: iced::event::Status, _: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(Named::Escape),
+            ..
+        }) => Some(Message::Escape),
+        _ => None,
+    }
+}
+
+/// `query` is in one of `fields`, ignoring case and the spaces around it.
+fn tab_matches(query: &str, fields: &[&str]) -> bool {
+    let query = query.trim().to_lowercase();
+    fields
+        .iter()
+        .any(|field| field.to_lowercase().contains(&query))
 }
 
 /// The action for a key press the terminal left alone: the Cmd shortcuts.
@@ -1695,6 +1820,8 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
         "[" if modifiers.shift() => Action::TabPrev,
         "]" if modifiers.shift() => Action::TabNext,
         "r" if modifiers.shift() => Action::Rename,
+        // As in Chrome.
+        "a" if modifiers.shift() => Action::SearchTabs,
         "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => Action::Tab(c.as_bytes()[0] - b'0'),
         "c" if modifiers.shift() => Action::CopyOutput,
         "c" if !modifiers.shift() => Action::Copy,
@@ -1796,5 +1923,13 @@ mod tests {
         assert_eq!(git_label(&git), "main");
         (git.dirty, git.ahead, git.behind) = (true, 1, 2);
         assert_eq!(git_label(&git), "main* ↑1 ↓2");
+    }
+
+    #[test]
+    fn tab_search_ignores_case_and_finds_the_branch() {
+        assert!(tab_matches("", &["zsh", ""]));
+        assert!(tab_matches(" GRAM ", &["grammi", ""]));
+        assert!(tab_matches("feat", &["zsh", "feature/x"]));
+        assert!(!tab_matches("vim", &["zsh", "main"]));
     }
 }

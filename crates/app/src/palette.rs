@@ -62,6 +62,7 @@ pub fn actions() -> &'static [(&'static str, &'static str)] {
         ("split_down", "Split down"),
         ("zoom_pane", "Zoom pane"),
         ("rename", "Rename tab"),
+        ("search_tabs", "Search tabs"),
         ("find", "Find in scrollback"),
         ("copy", "Copy"),
         ("paste", "Paste"),
