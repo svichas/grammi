@@ -77,10 +77,11 @@ impl Default for Theme {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Window {
-    /// Space around the terminal, in points.
+    /// Space around the text of each pane, in points.
     pub padding: f32,
-    #[allow(dead_code)] // read with splits in M4
     pub dim_inactive_panes: bool,
+    /// Animate the window's own controls and scrolling. Off when macOS asks for less motion.
+    pub motion: bool,
 }
 
 impl Default for Window {
@@ -88,6 +89,7 @@ impl Default for Window {
         Self {
             padding: 12.0,
             dim_inactive_panes: true,
+            motion: true,
         }
     }
 }
@@ -299,6 +301,16 @@ fn start(path: &Path, tx: UnboundedSender<Update>) -> notify::Result<Recommended
             }
         })?;
     Ok(watcher)
+}
+
+/// macOS's Reduce Motion setting (System Settings, Accessibility, Motion).
+// shortcut: read once at launch; use NSWorkspace's notification if a change must show at once.
+pub fn reduce_motion() -> bool {
+    std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "com.apple.universalaccess", "reduceMotion"])
+        .output()
+        // The key is missing until someone changes the setting.
+        .is_ok_and(|out| out.stdout.trim_ascii() == b"1")
 }
 
 /// Open the config in the default text editor, writing [`TEMPLATE`] first if it is missing.

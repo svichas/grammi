@@ -144,6 +144,7 @@ const fn hex(v: u32) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::Paint;
 
     /// WCAG 2 contrast ratio, 1 to 21.
     fn contrast(a: Rgb, b: Rgb) -> f32 {
@@ -187,6 +188,16 @@ mod tests {
                 on_bg(theme.ansi[8]) < on_bg(theme.foreground),
                 "{name} color 8"
             );
+            // The app's own hints, and the names of the tabs that are not in front.
+            let paint = Paint::new(&theme);
+            let solid = |color: iced::Color| {
+                let [r, g, b, _] = color.into_rgba8();
+                Rgb { r, g, b }
+            };
+            for surface in [paint.bar, paint.panel, paint.field] {
+                let quiet = contrast(solid(paint.quiet), solid(surface));
+                assert!(quiet >= 4.5, "{name} quiet text: {quiet}");
+            }
         }
     }
 

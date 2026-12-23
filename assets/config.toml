@@ -1,6 +1,6 @@
-# grammi settings. Saved changes apply right away; if a save has a mistake, a red
-# bar at the bottom of the window says where, until the next good save. Every key
-# is optional: delete one to get its default back.
+# grammi settings. Saved changes apply right away; if a save has a mistake, a note at
+# the bottom of the window says where, until the next good save. Every key is optional:
+# delete one to get its default back.
 
 [font]
 family = "JetBrains Mono"   # any installed monospaced font; this one comes with grammi
@@ -15,6 +15,7 @@ name = "auto"
 [window]
 padding = 12                # points around the text, 0 to 200
 dim_inactive_panes = true   # with split panes, dim the ones you are not typing in
+motion = true               # let panels, tabs and scrolling glide; macOS Reduce Motion wins
 
 [cursor]
 style = "block"             # block | bar | underline; programs can change it

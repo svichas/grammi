@@ -1,26 +1,95 @@
-# Default keybindings
+# Keyboard shortcuts
 
-All configurable (config format lands in M2).
+⌘/ shows this list in the app, and the palette (⌘K) runs every one of them by name. They are fixed for now: the table is `GROUPS` in `crates/app/src/actions.rs`, and a test keeps this page equal to it.
+
+⌘ Command, ⇧ Shift, ⌥ Option, ⌃ Control, ⏎ Enter, ⎋ Esc, ⇥ Tab, ↖ Home (Fn+←), ↘ End (Fn+→).
+
+## Tabs
 
 | Action | Keys |
 |---|---|
-| New tab | Cmd+T |
-| Close pane (or tab if last pane) | Cmd+W |
-| Go to tab 1–9 | Cmd+1 … Cmd+9 |
-| Previous / next tab | Cmd+Shift+[ / Cmd+Shift+] |
-| Rename tab | Cmd+Shift+R or double-click tab. Enter or a click on a tab or pane keeps the name, Esc drops it, an empty name brings back the automatic one |
-| Search tabs | Cmd+Shift+A or click the box over the list. Enter goes to the first match, Esc clears |
-| Split right / split down | Cmd+D / Cmd+Shift+D |
-| Move focus between panes | Cmd+Option+Arrows |
-| Zoom pane | Cmd+Shift+Enter |
-| Command palette | Cmd+K |
-| Clear screen | Cmd+Shift+K |
-| Find in scrollback | Cmd+F |
-| Copy / paste | Cmd+C / Cmd+V |
-| Previous / next prompt | Cmd+Up / Cmd+Down |
-| Copy last command's output | Cmd+Shift+C |
-| Font bigger / smaller / reset | Cmd+= / Cmd+- / Cmd+0 |
-| Open config | Cmd+, |
-| Scroll back / forward a page | Shift+PageUp / Shift+PageDown |
+| Go to tab 1–9 | ⌘1 … ⌘9 |
+| New tab | ⌘T |
+| Close tab | ⇧⌘W |
+| Reopen closed tab | ⇧⌘T |
+| Next tab | ⌃⇥ or ⇧⌘] |
+| Previous tab | ⌃⇧⇥ or ⇧⌘[ |
+| Move tab up | ⇧⌘↑ |
+| Move tab down | ⇧⌘↓ |
+| Rename tab | ⇧⌘R |
+| Search tabs | ⇧⌘A |
 
-Left Option acts as Meta (sends Esc + key) by default; right Option types macOS characters. Setting: `terminal.option_as_meta` (`none`, `left`, `right`, `both`).
+## Panes
+
+| Action | Keys |
+|---|---|
+| Split right | ⌘D |
+| Split down | ⇧⌘D |
+| Close pane | ⌘W |
+| Zoom pane | ⇧⌘⏎ |
+| Next pane | ⌘] |
+| Previous pane | ⌘[ |
+| Focus pane left | ⌥⌘← |
+| Focus pane right | ⌥⌘→ |
+| Focus pane above | ⌥⌘↑ |
+| Focus pane below | ⌥⌘↓ |
+| Move divider left | ⌃⌘← |
+| Move divider right | ⌃⌘→ |
+| Move divider up | ⌃⌘↑ |
+| Move divider down | ⌃⌘↓ |
+| Make panes equal | ⌃⌘= |
+
+## Terminal
+
+| Action | Keys |
+|---|---|
+| Command palette | ⌘K or ⇧⌘P |
+| Find | ⌘F |
+| Find next | ⌘G |
+| Find previous | ⇧⌘G |
+| Copy | ⌘C |
+| Paste | ⌘V |
+| Select all | ⌘A |
+| Copy last output | ⇧⌘C |
+| Previous prompt | ⌘↑ |
+| Next prompt | ⌘↓ |
+| Scroll to top | ⌘↖ |
+| Scroll to bottom | ⌘↘ |
+| Clear screen | ⇧⌘K |
+
+## View
+
+| Action | Keys |
+|---|---|
+| Show or hide tabs | ⌘B |
+| Bigger text | ⌘= or ⇧⌘= or ⌘+ |
+| Smaller text | ⌘- |
+| Reset text size | ⌘0 |
+| Full screen | ⌃⌘F |
+| Minimize | ⌘M |
+| Settings | ⌘, |
+| Keyboard shortcuts | ⌘/ |
+
+## In a panel
+
+| Where | Keys |
+|---|---|
+| Palette | ↑ ↓, ⌃P ⌃N or the wheel move, ⏎ picks, ⇧⏎ opens a host in a split, ⎋ or a click outside closes |
+| Find | ⏎ or ⌘G goes to the next match, ⇧⏎ or ⇧⌘G to the previous one, ⎋ closes |
+| Paste question | ⏎ pastes, ⎋ cancels |
+| Tab search | ⏎ goes to the first match, ⎋ clears |
+| Tab name | ⏎ or a click elsewhere keeps it, ⎋ drops it, an empty name brings back the automatic one |
+
+⌘W closes the palette, the paste question or this list if one is open, and leaves the pane behind it alone.
+
+## With the mouse
+
+| On | Does |
+|---|---|
+| A tab | A click selects it, a drag moves it, a double-click renames it, a middle-click closes it |
+| The title bar | A drag moves the window, a double-click zooms it |
+| The line between two panes | A drag resizes them |
+
+## In the terminal
+
+Shift+PageUp and Shift+PageDown scroll by a page. Left Option acts as Meta (sends Esc and the key) by default; right Option types macOS characters. The setting is `terminal.option_as_meta` (`none`, `left`, `right`, `both`).

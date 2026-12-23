@@ -962,6 +962,7 @@ dependencies = [
  "grammi-core",
  "grammi-features",
  "iced",
+ "iced_runtime",
  "notify",
  "png",
  "serde",

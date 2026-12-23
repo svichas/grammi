@@ -6,7 +6,7 @@
 //!   or up into history when negative. On the alternate screen (less, man) it sends arrow keys.
 //! - `key <name>` presses one key: `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`,
 //!   `PageDown`, `Insert`, `Delete`, `Enter`, `Tab`, `Escape`, `Backspace` or `F1` to `F12`.
-//! - `action <name>` runs an app action, e.g. `zoom_in` (see [`Action::from_name`]).
+//! - `action <name>` runs an app action, e.g. `zoom_in` (the names are in [`crate::actions`]).
 //! - Any other line is typed as-is, with no newline added, after expanding `\n`, `\r`,
 //!   `\e` (Esc), `\t` and `\\`. So `ls -la\n` runs a command and `printf '\\e[1mbold\\n'\n`
 //!   types shell escapes.
@@ -19,7 +19,8 @@ use std::time::Duration;
 use iced::futures::channel::mpsc::UnboundedSender;
 use iced::keyboard::key::Named;
 
-use crate::{Action, Message};
+use crate::Message;
+use crate::actions::Action;
 
 /// Output must be quiet this long before the script starts and before it ends.
 const IDLE: Duration = Duration::from_millis(300);
@@ -105,7 +106,7 @@ pub fn run(steps: Vec<Step>, tx: UnboundedSender<Message>, output: Arc<AtomicU64
                 }
                 Step::Type(bytes) => Message::Input(bytes),
                 // The wheel counts lines up, the script down.
-                Step::Scroll(lines) => Message::Scroll(lines.saturating_neg()),
+                Step::Scroll(lines) => Message::Glide(-lines as f32),
                 Step::Key(key) => Message::Key(key),
                 Step::Action(action) => Message::Action(action),
             };

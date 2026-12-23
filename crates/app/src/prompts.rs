@@ -1,10 +1,11 @@
 //! Prompt lines marked by shell integration: jump to one, copy the last output,
-//! and which visible rows failed.
+//! and which visible rows failed. Also selecting and clearing whole lines.
 
 use grammi_core::Term;
-use grammi_core::alacritty_terminal::grid::{Dimensions, Scroll};
+use grammi_core::alacritty_terminal::grid::Dimensions;
 use grammi_core::alacritty_terminal::index::{Column, Line};
 use grammi_core::alacritty_terminal::term::cell::Flags;
+use grammi_core::alacritty_terminal::vte::ansi::{ClearMode, Handler, LineClearMode};
 
 /// The prompt to land on. `anchor` is the one we jumped to last; without it,
 /// `previous` is the prompt above `cursor` and next is the one below.
@@ -27,15 +28,10 @@ pub fn step(lines: &[i32], anchor: Option<usize>, cursor: i32, previous: bool) -
     }
 }
 
-/// `Scroll::Delta` that puts `line` at the top of the view. A line still on the
-/// live screen scrolls back to the bottom, where it is visible.
-pub fn scroll_delta(display_offset: usize, history: usize, line: i32) -> Scroll {
-    let target = if line >= 0 {
-        0
-    } else {
-        (-line).min(history as i32) as usize
-    };
-    Scroll::Delta(target as i32 - display_offset as i32)
+/// How far back to scroll to put `line` at the top of the view. A line still on the live
+/// screen is visible at the bottom.
+pub fn offset_of(line: i32, history: usize) -> usize {
+    usize::try_from(-line).unwrap_or(0).min(history)
 }
 
 /// Viewport rows that show a failed command.
@@ -98,9 +94,59 @@ pub fn select_lines(term: &mut Term, start: i32, end: i32) {
     term.selection = Some(selection);
 }
 
+/// Empty the scrollback and the screen, but for the line with the cursor: that moves to the
+/// top. A shell at a prompt draws its prompt again, all lines of it, so `redrawn` clears it too.
+pub fn clear(term: &mut Term, redrawn: bool) {
+    let rows = Line(term.screen_lines() as i32);
+    let grid = term.grid_mut();
+    let above = grid.cursor.point.line.0 as usize;
+    grid.scroll_up(&(Line(0)..rows), above);
+    grid.cursor.point.line = Line(0);
+    if redrawn {
+        term.clear_line(LineClearMode::All);
+    }
+    term.clear_screen(ClearMode::Saved);
+}
+
 #[cfg(test)]
 mod tests {
+    use grammi_core::{PaneConfig, Terminal};
+
     use super::*;
+
+    #[test]
+    fn a_jump_puts_the_line_on_top_and_stays_in_the_scrollback() {
+        assert_eq!(offset_of(-30, 100), 30);
+        assert_eq!(offset_of(-30, 20), 20);
+        assert_eq!(offset_of(4, 100), 0);
+    }
+
+    #[test]
+    fn clearing_keeps_only_the_line_with_the_cursor() {
+        let mut terminal = Terminal::new(PaneConfig::default().size, 100);
+        let history = |terminal: &Terminal| terminal.term().grid().history_size();
+        let output = "line\r\n".repeat(60) + "half a li";
+        terminal.feed(output.as_bytes());
+        clear(terminal.term_mut(), false);
+        assert_eq!(
+            (terminal.screen_text().trim(), history(&terminal)),
+            ("half a li", 0)
+        );
+        // The program goes on where it was.
+        terminal.feed(b"ne\r\nnext");
+        let text = terminal.screen_text();
+        assert_eq!(
+            text.lines().take(2).collect::<Vec<_>>(),
+            ["half a line", "next"]
+        );
+
+        clear(terminal.term_mut(), true);
+        assert_eq!((terminal.screen_text().trim(), history(&terminal)), ("", 0));
+        // What a shell answers Ctrl+L with. alacritty moves one blank line into the scrollback.
+        terminal.feed(b"\x1b[H\x1b[2J~/src\r\n% ");
+        assert!(terminal.screen_text().starts_with("~/src"));
+        assert_eq!(history(&terminal), 1);
+    }
 
     #[test]
     fn jumps_walk_the_prompt_list() {

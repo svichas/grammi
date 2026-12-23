@@ -17,7 +17,8 @@ pub fn encode(
     meta: bool,
     mode: TermMode,
 ) -> Option<Vec<u8>> {
-    if mods.logo() {
+    // Ctrl+Tab too: it switches tabs, and programs cannot tell it from Tab.
+    if mods.logo() || (mods.control() && *key == Key::Named(Named::Tab)) {
         return None;
     }
     // Application keypad: the numpad sends `ESC O` and a letter instead of what it types.

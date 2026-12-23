@@ -3,8 +3,11 @@
 A fast, minimal macOS terminal written in Rust. It runs your zsh in a single native process with no web views. It's built on `alacritty_terminal` and `iced` (wgpu/Metal).
 
 - Truecolor, all the usual text styles, crisp Retina text, emoji and CJK fallback
-- Tabs in a searchable sidebar, renamed in place, and split panes; both open in the current folder
+- Tabs in a searchable sidebar (Cmd+B hides it): drag to reorder, double-click to rename, and see which one finished, failed or rang the bell
+- Split panes you can resize and zoom from the keyboard. New tabs and panes open in the current folder
 - Command palette (Cmd+K) for shell history, snippets, app actions, SSH hosts and git branches
+- A list of every shortcut on Cmd+/
+- Smooth scrolling and short animations, which follow macOS Reduce Motion
 - Search in scrollback, clickable links, OSC 52 clipboard, prompt-to-prompt jumps
 - Auto light/dark theme, user themes, and a TOML config that reloads when you save it
 
@@ -33,7 +36,7 @@ The bundle isn't signed or notarized. A copy built on your own Mac opens normall
 
 ## Configuration
 
-Settings live in `~/.config/grammi/config.toml`. Press Cmd+, to open it. If the file doesn't exist yet, Cmd+, creates it with every setting commented ([assets/config.toml](assets/config.toml)). Changes apply as soon as you save. A bad value shows a red bar at the bottom of the window until you fix it.
+Settings live in `~/.config/grammi/config.toml`. Press Cmd+, to open it. If the file doesn't exist yet, Cmd+, creates it with every setting commented ([assets/config.toml](assets/config.toml)). Changes apply as soon as you save. A bad value shows a note at the bottom of the window until you fix it.
 
 Files beside `config.toml`:
 
@@ -79,6 +82,8 @@ The terminal golden tests in `crates/core/tests` use [insta](https://insta.rs) s
 INSTA_UPDATE=always cargo test -p grammi-core --test golden
 ```
 
+The UI tests in [crates/app/src/ui_tests.rs](crates/app/src/ui_tests.rs) type, click and drag in the real widgets without opening a window.
+
 ### Before merging
 
 [scripts/check.sh](scripts/check.sh) is the merge gate. It runs fmt, clippy with `-D warnings`, the tests, `cargo deny` (permissive licenses only) and a release build:
@@ -113,10 +118,10 @@ That builds `target/release/grammi`, a bare executable. If you open it from Find
 ```
 crates/core/      PTY, reader/writer threads, OSC 133/7 scanner, terminal state (no UI deps)
 crates/features/  command index (SQLite), history import, fuzzy finder, snippets, SSH hosts, git status
-crates/app/       the iced app: window, tabs, splits, rendering, input, config, themes, palette
+crates/app/       the iced app: window, sidebar, splits, rendering, input, config, themes, palette
 shell/zsh/        ZDOTDIR shims and hooks, embedded in the binary
-assets/           bundled JetBrains Mono font, app icon, default config, example theme
-scripts/          check.sh, bundle.sh, icon.swift, bench scripts
+assets/           bundled JetBrains Mono font, icon font, app icon, default config, example theme
+scripts/          check.sh, bundle.sh, icon.swift, icons.swift, bench scripts
 docs/             ARCHITECTURE, DECISIONS, PROGRESS, KEYBINDINGS
 ```
 

@@ -20,7 +20,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
-use iced::{Element, Event, Font, Length, Rectangle, Renderer, Size, Theme, mouse, window};
+use iced::{Element, Event, Font, Length, Rectangle, Renderer, Size, Theme, Vector, mouse, window};
 
 pub use colors::resolve as color;
 pub use find::step as find;
@@ -104,56 +104,39 @@ pub struct Pill {
 
 pub struct View<'a> {
     /// Which shell this view draws. Resize and focus messages carry it.
-    id: u64,
+    pub id: u64,
     /// Keyboard and the mouse go here. Other panes only report their size.
-    active: bool,
-    /// Draw a shade over a pane that does not have focus.
-    dim: bool,
-    snapshot: &'a Snapshot,
+    pub active: bool,
+    /// How far the pane steps back behind the one with focus, 0 to 1.
+    pub shade: f32,
+    pub snapshot: &'a Snapshot,
+    /// The part of a line the rows are drawn higher, 0 to 1: the view is between two lines.
+    pub up: f32,
     /// The pane's current size; when the layout needs another, it sends [`Message::Resize`].
-    size: PaneSize,
+    pub size: PaneSize,
+    /// Space around the text, in logical pixels.
+    pub padding: f32,
     /// Window scale factor: physical pixels per logical one. Drawing snaps to that grid.
-    scale: f32,
+    pub scale: f32,
     /// The window has keyboard focus.
-    focused: bool,
-    /// Keys reach the shell. Off while the command palette is open.
-    keyboard: bool,
+    pub focused: bool,
+    /// Keys reach the shell. Off while a panel over the terminal has them.
+    pub keyboard: bool,
     /// Viewport rows whose command exited non-zero.
-    failed: &'a [usize],
-    pill: Option<Pill>,
-    settings: Settings,
-    look: &'a Look,
+    pub failed: &'a [usize],
+    pub pill: Option<Pill>,
+    pub settings: Settings,
+    pub look: &'a Look,
 }
 
-impl<'a> View<'a> {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        id: u64,
-        active: bool,
-        dim: bool,
-        snapshot: &'a Snapshot,
-        size: PaneSize,
-        scale: f32,
-        focused: bool,
-        keyboard: bool,
-        failed: &'a [usize],
-        pill: Option<Pill>,
-        settings: Settings,
-        look: &'a Look,
-    ) -> Self {
-        Self {
-            id,
-            active,
-            dim,
-            snapshot,
-            size,
-            scale,
-            focused,
-            keyboard,
-            failed,
-            pill,
-            settings,
-            look,
+impl View<'_> {
+    /// Where the cells are when the pane fills `bounds`.
+    fn grid(&self, bounds: Rectangle, cell: Size) -> input::Grid {
+        input::Grid {
+            origin: bounds.position() + Vector::new(self.padding, self.padding),
+            cell,
+            up: render::snap(self.up * cell.height, self.scale),
+            scale: self.scale,
         }
     }
 }
@@ -203,7 +186,10 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
     ) {
         let state = tree.state.downcast_mut::<State>();
         sync_cell(state, self.look, self.scale);
-        let size = grid_size(layout.bounds().size(), state.cell, self.scale);
+        let bounds = layout.bounds();
+        let around = 2.0 * self.padding;
+        let space = Size::new(bounds.width - around, bounds.height - around);
+        let size = grid_size(space, state.cell, self.scale);
         // A redraw event reaches the widget before the frame is painted, and iced applies
         // this resize in that same pass, so the paint uses the new grid.
         if size != self.size {
@@ -214,7 +200,7 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
             Event::Window(window::Event::Focused) => shell.publish(Message::Focused(true)),
             Event::Window(window::Event::Unfocused) => shell.publish(Message::Focused(false)),
             // Every pane sees every press; only the one under the pointer takes focus.
-            Event::Mouse(mouse::Event::ButtonPressed(_)) if cursor.is_over(layout.bounds()) => {
+            Event::Mouse(mouse::Event::ButtonPressed(_)) if cursor.is_over(bounds) => {
                 shell.publish(Message::Focus(self.id));
             }
             _ => {}
@@ -222,12 +208,12 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
         if !self.active {
             return;
         }
-        // The palette owns the keyboard, and a key that a text box earlier in the tree took
-        // (tab search, rename, find) is not typed too. The shell still gets the mouse.
+        // The palette owns the keyboard, and a key that a text box took (tab search, rename,
+        // find) is not typed too. The shell still gets the mouse.
         if (!self.keyboard || shell.is_event_captured()) && matches!(event, Event::Keyboard(_)) {
             return;
         }
-        let cell = state.cell;
+        let grid = self.grid(bounds, state.cell);
         input::update(
             &mut state.input,
             self.snapshot,
@@ -235,7 +221,7 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
             event,
             layout,
             cursor,
-            cell,
+            grid,
             shell,
         );
     }
@@ -249,7 +235,8 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
         _renderer: &Renderer,
     ) -> mouse::Interaction {
         let state = tree.state.downcast_ref::<State>();
-        input::mouse_interaction(self.snapshot, layout, cursor, state.cell, &state.input)
+        let grid = self.grid(layout.bounds(), state.cell);
+        input::mouse_interaction(self.snapshot, layout, cursor, grid, &state.input)
     }
 
     fn draw(
@@ -263,18 +250,7 @@ impl Widget<Message, Theme, Renderer> for View<'_> {
         _viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<State>();
-        render::draw(
-            renderer,
-            layout.bounds(),
-            state.cell,
-            self.snapshot,
-            self.focused,
-            self.look,
-            self.scale,
-            self.dim,
-            self.failed,
-            self.pill.as_ref(),
-        );
+        render::draw(renderer, self, layout.bounds(), state.cell);
     }
 }
 

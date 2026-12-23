@@ -11,7 +11,7 @@ history: 2, offset: 0
 -- scrolled up 1
 |l1
 |l2
-cursor: None
+cursor: Some(SnapshotCursor { row: 2, col: 2, shape: Block, blinking: false })
 history: 2, offset: 1
 
 -- output while scrolled up keeps the view

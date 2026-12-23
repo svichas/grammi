@@ -173,6 +173,9 @@ pub type EventSink = Arc<dyn Fn(PaneEvent) + Send + Sync>;
 pub struct Snapshot {
     /// Visible rows, top to bottom; each has exactly `cols` cells.
     pub rows: Vec<Vec<Cell>>,
+    /// The line just below the view, to draw it part way through a scroll. Empty when the
+    /// view is not scrolled back.
+    pub below: Vec<Cell>,
     pub cols: usize,
     /// Rows changed by the last update: every row after a full damage.
     pub damaged_rows: Vec<usize>,
@@ -191,6 +194,7 @@ pub struct Snapshot {
 /// Where and how to draw the cursor, in viewport coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SnapshotCursor {
+    /// `rows.len()` when it is on [`Snapshot::below`].
     pub row: usize,
     pub col: usize,
     pub shape: CursorShape,
@@ -404,10 +408,15 @@ impl Terminal {
             cells.clear();
             cells.extend_from_slice(&grid[Line(row as i32 - offset as i32)][..]);
         }
+        snapshot.below.clear();
+        if offset > 0 {
+            let below = Line(rows as i32 - offset as i32);
+            snapshot.below.extend_from_slice(&grid[below][..]);
+        }
         let cursor = content.cursor;
         let blinking = self.term.cursor_style().blinking;
         snapshot.cursor = point_to_viewport(offset, cursor.point)
-            .filter(|point| point.line < rows && cursor.shape != CursorShape::Hidden)
+            .filter(|point| point.line <= rows && cursor.shape != CursorShape::Hidden)
             .map(|point| SnapshotCursor {
                 row: point.line,
                 col: point.column.0,
@@ -632,6 +641,28 @@ impl Drop for Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_snapshot_has_the_line_below_the_view() {
+        let size = PaneSize {
+            rows: 2,
+            ..PaneConfig::default().size
+        };
+        let mut terminal = Terminal::new(size, 100);
+        let mut snapshot = Snapshot::default();
+        let mut below = |terminal: &mut Terminal| {
+            terminal.update_snapshot(&mut snapshot);
+            let cursor = snapshot.cursor.map(|cursor| cursor.row);
+            (snapshot.below.first().map(|cell| cell.c), cursor)
+        };
+        terminal.feed(b"a\r\nb\r\nc\r\nd");
+        assert_eq!(below(&mut terminal), (None, Some(1)));
+        // The cursor is on that line, then further down.
+        terminal.term_mut().scroll_display(Scroll::Delta(1));
+        assert_eq!(below(&mut terminal), (Some('d'), Some(2)));
+        terminal.term_mut().scroll_display(Scroll::Top);
+        assert_eq!(below(&mut terminal), (Some('c'), None));
+    }
 
     #[test]
     fn a_failed_command_marks_its_prompt_line() {

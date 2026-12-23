@@ -129,6 +129,30 @@ Smoke tests:
 4. At a prompt in a repository, the pill is also at the right end of that line. Run `sleep 3` and it is gone until the next prompt.
 5. Cmd+K, type part of another branch's name, Enter. `git switch <branch>` is typed and not run.
 
+## UI refresh (added on request, 2026-12-23)
+- [x] Motion: the sidebar, tabs, panels, the dimming of panes and scrolling ease in 150 ms; `window.motion` and macOS Reduce Motion turn it off (D22)
+- [x] Icons: our own icon font, in the title bar, the sidebar, the palette and the panels (D22)
+- [x] Shortcuts for every command, on Cmd+/, in the palette and in tooltips ([KEYBINDINGS](KEYBINDINGS.md))
+- [x] Tabs: hide the sidebar, drag to reorder, reopen a closed one, and see which one is running, finished, failed or rang the bell
+- [x] Panes: move and even out the dividers from the keyboard, cycle through them, true dimming
+- [x] Palette with icons, matched letters and what Enter will do; a preview before a multi-line paste; errors as a note that can be put away
+- [x] UI tests that type, click and drag without a window
+
+The release before and after this, run in turns on 2026-12-23: launch 268 and 260 ms, keypress to frame 8.5 and 8.1 ms (medians), idle memory 48 MB and CPU 0.0% for both, `cat` 90 and 92 MB/s. The display was asleep, so read them as "no slower" and not as new numbers for the budgets below.
+
+None of these steps was tried in the real window yet. Steps 5 and 9 need it most; most of the others have a UI test. They replace the steps about the tab bar in M4. Smoke tests:
+
+1. Cmd+B hides the tabs and brings them back. The text moves once and the shell keeps its prompt.
+2. Open four tabs and drag one up and down. The others make room, and it lands where you let go.
+3. Run `sleep 3; false` and switch to another tab. The first one shows dots, then a red sign until you go back.
+4. Cmd+Shift+W, then Cmd+Shift+T. The tab is back, with its name and folder.
+5. Scroll with the trackpad, then with Shift+PageUp. Both are smooth, and typing goes back to the prompt at once.
+6. Cmd+K, type part of an old command and hold Enter. It is inserted once and not run.
+7. Cmd+/ lists every shortcut. Esc closes it.
+8. Copy two lines and press Cmd+V. The question shows both. Esc cancels, Enter pastes.
+9. Drag the window by its title bar, with the tabs shown and hidden. Double-click it to zoom the window, and again to go back.
+10. Set `motion = false` in the config and save. Everything still works, without the movement.
+
 ## M7 Performance and polish (human checkpoint)
 - [ ] Every budget measured; hot paths profiled
 - [x] `.app` bundle: `scripts/bundle.sh` builds `target/release/grammi.app` with its Info.plist and icon, so it opens without a Terminal window (a script, not `cargo-bundle`: nothing to install). The icon is `assets/icon.svg`, rendered to `.icns` by `scripts/icon.swift` and `iconutil`

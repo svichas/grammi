@@ -6,7 +6,7 @@ use iced::advanced::Shell;
 use iced::advanced::layout::Layout;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Location, Modifiers};
-use iced::{Event, Size, mouse};
+use iced::{Event, Point, Size, Vector, mouse};
 
 use super::{keys, link, mouse_report, select};
 use crate::config::OptionAsMeta;
@@ -42,7 +42,29 @@ impl State {
     }
 }
 
-/// Handle one event for the focused terminal. `cell` is one cell in logical pixels.
+/// Where the grid is on screen, in logical pixels.
+#[derive(Clone, Copy)]
+pub struct Grid {
+    /// The top left corner of the first cell, inside the pane's padding.
+    pub origin: Point,
+    pub cell: Size,
+    /// How much higher the rows are drawn while the view is between two lines.
+    pub up: f32,
+    /// Physical pixels per logical one: trackpad scrolling comes in physical ones.
+    pub scale: f32,
+}
+
+impl Grid {
+    /// The column and row at `position`. In the padding, the closest ones.
+    fn at(self, position: Point, snapshot: &Snapshot) -> (usize, usize) {
+        // The line below the view shows too while it is between two lines.
+        let rows = snapshot.rows.len() + usize::from(self.up > 0.0);
+        let position = position + Vector::new(0.0, self.up);
+        mouse_report::cell_at(position, self.origin, self.cell, snapshot.cols, rows)
+    }
+}
+
+/// Handle one event for the focused terminal, which fills `layout`.
 #[allow(clippy::too_many_arguments)]
 pub fn update(
     state: &mut State,
@@ -51,10 +73,9 @@ pub fn update(
     event: &Event,
     layout: Layout<'_>,
     cursor: mouse::Cursor,
-    cell: Size,
+    grid: Grid,
     shell: &mut Shell<'_, Message>,
 ) {
-    // shortcut: the only pane always has focus; track focus per pane with splits in M4.
     let mode = snapshot.mode;
     let message = match event {
         Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
@@ -83,9 +104,9 @@ pub fn update(
             modifiers,
             ..
         }) if *modifiers == Modifiers::SHIFT && !mode.contains(TermMode::ALT_SCREEN) => {
-            let rows = snapshot.rows.len() as i32;
+            let rows = snapshot.rows.len() as f32;
             let up = *page == Named::PageUp;
-            Some(Message::Scroll(if up { rows } else { -rows }))
+            Some(Message::Glide(if up { rows } else { -rows }))
         }
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
@@ -98,7 +119,7 @@ pub fn update(
             keys::encode(key, *location, *modifiers, text.as_deref(), meta, mode)
                 .map(Message::Input)
         }
-        Event::Mouse(event) => mouse(state, snapshot, *event, layout, cursor, cell),
+        Event::Mouse(event) => mouse(state, snapshot, *event, layout, cursor, grid),
         _ => None,
     };
     if let Some(message) = message {
@@ -114,12 +135,10 @@ fn mouse(
     event: mouse::Event,
     layout: Layout<'_>,
     cursor: mouse::Cursor,
-    cell: Size,
+    grid: Grid,
 ) -> Option<Message> {
     let (mode, mods) = (snapshot.mode, state.modifiers);
-    let rows = snapshot.rows.len();
-    let at =
-        |position| mouse_report::cell_at(position, layout.position(), cell, snapshot.cols, rows);
+    let at = |position| grid.at(position, snapshot);
     let report = |button, pressed, at| mouse_report::encode(button, mods, at, pressed, mode);
     let over = cursor.position_over(layout.bounds());
     // Shift skips reporting: it is kept for selection (M3).
@@ -176,16 +195,25 @@ fn mouse(
             report(state.button.unwrap_or(3) + 32, true, cell)
         }
         mouse::Event::WheelScrolled { delta } if over.is_some() => {
-            let (x, y) = match delta {
-                mouse::ScrollDelta::Lines { x, y } => (x, y),
-                mouse::ScrollDelta::Pixels { x, y } => (x / cell.width, y / cell.height),
+            let cell = grid.cell * grid.scale;
+            let (x, y, trackpad) = match delta {
+                mouse::ScrollDelta::Lines { x, y } => (x, y, false),
+                mouse::ScrollDelta::Pixels { x, y } => (x / cell.width, y / cell.height, true),
             };
             // Keep the main axis only, so a vertical swipe sends no stray sideways scrolls.
-            let sideways = x.abs() > y.abs();
-            let columns = whole_lines(&mut state.scroll.0, if sideways { x } else { 0.0 });
-            let lines = whole_lines(&mut state.scroll.1, if sideways { 0.0 } else { y });
+            let (x, y) = if x.abs() > y.abs() {
+                (x, 0.0)
+            } else {
+                (0.0, y)
+            };
+            // The view follows the fingers, part lines too. Programs only know whole lines.
+            if trackpad && !mode.intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN) {
+                return (y != 0.0).then_some(Message::Scroll(y));
+            }
+            let columns = whole_lines(&mut state.scroll.0, x);
+            let lines = whole_lines(&mut state.scroll.1, y);
             if !mode.intersects(TermMode::MOUSE_MODE) {
-                return (lines != 0).then_some(Message::Scroll(lines));
+                return (lines != 0).then_some(Message::Glide(lines as f32));
             }
             // One wheel button press per line: 64 up, 65 down, 66 left, 67 right.
             let cell = at(over?);
@@ -226,20 +254,14 @@ pub fn mouse_interaction(
     snapshot: &Snapshot,
     layout: Layout<'_>,
     cursor: mouse::Cursor,
-    cell: Size,
+    grid: Grid,
     state: &State,
 ) -> mouse::Interaction {
     let Some(position) = cursor.position_over(layout.bounds()) else {
         return mouse::Interaction::None;
     };
     if state.modifiers.command() {
-        let at = mouse_report::cell_at(
-            position,
-            layout.position(),
-            cell,
-            snapshot.cols,
-            snapshot.rows.len(),
-        );
+        let at = grid.at(position, snapshot);
         let row = snapshot.rows.get(at.1).map(Vec::as_slice).unwrap_or(&[]);
         if link::at(row, at.0).is_some() {
             return mouse::Interaction::Pointer;
@@ -254,7 +276,6 @@ pub fn mouse_interaction(
 
 #[cfg(test)]
 mod tests {
-    use iced::Point;
     use iced::advanced::layout::Node;
     use iced::keyboard::key::{NativeCode, Physical};
 
@@ -262,6 +283,12 @@ mod tests {
 
     const CELL: Size = Size::new(10.0, 20.0);
     const ORIGIN: Point = Point::new(12.0, 40.0);
+    const GRID: Grid = Grid {
+        origin: ORIGIN,
+        cell: CELL,
+        up: 0.0,
+        scale: 1.0,
+    };
     const SIZE: Size = Size::new(800.0, 480.0);
 
     /// A terminal widget's input side: 80 × 24 cells of `CELL` at `ORIGIN`.
@@ -270,6 +297,7 @@ mod tests {
         snapshot: Snapshot,
         settings: Settings,
         cursor: mouse::Cursor,
+        grid: Grid,
     }
 
     impl Term {
@@ -284,10 +312,12 @@ mod tests {
                 },
                 settings: Settings::default(),
                 cursor: mouse::Cursor::Available(ORIGIN),
+                grid: GRID,
             }
         }
 
-        /// What `event` publishes: input as text, scrolls as `scroll <lines>`.
+        /// What `event` publishes: input as text, scrolls as `scroll <lines>`, or as
+        /// `glide <lines>` when they ease.
         fn send(&mut self, event: Event) -> Vec<String> {
             if let Event::Mouse(mouse::Event::CursorMoved { position }) = event {
                 self.cursor = mouse::Cursor::Available(position);
@@ -302,7 +332,7 @@ mod tests {
                 &event,
                 Layout::new(&node),
                 self.cursor,
-                CELL,
+                self.grid,
                 &mut shell,
             );
             let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
@@ -310,6 +340,10 @@ mod tests {
                 .map(|message| match message {
                     Message::Input(bytes) => text(bytes),
                     Message::Scroll(lines) => format!("scroll {lines}"),
+                    Message::Glide(lines) => format!("glide {lines}"),
+                    Message::Select(select::Select::Begin { cell, .. }) => {
+                        format!("select {cell:?}")
+                    }
                     Message::Select(_) => "select".into(),
                     _ => "other".into(),
                 })
@@ -395,8 +429,8 @@ mod tests {
     fn shift_page_keys_page_through_the_scrollback() {
         let page = |key| press(Key::Named(key), Modifiers::SHIFT, None);
         let mut t = Term::new(TermMode::empty());
-        assert_eq!(t.send(page(Named::PageUp)), ["scroll 24"]);
-        assert_eq!(t.send(page(Named::PageDown)), ["scroll -24"]);
+        assert_eq!(t.send(page(Named::PageUp)), ["glide 24"]);
+        assert_eq!(t.send(page(Named::PageDown)), ["glide -24"]);
         // The alternate screen has no scrollback: the program gets the key.
         let mut t = Term::new(TermMode::ALT_SCREEN);
         assert_eq!(t.send(page(Named::PageUp)), ["\x1b[5;2~"]);
@@ -415,17 +449,49 @@ mod tests {
     }
 
     #[test]
-    fn trackpad_pixels_add_up_to_lines() {
+    fn a_trackpad_moves_the_view_by_parts_of_a_line() {
         let mut t = Term::new(TermMode::empty());
-        assert_eq!(t.send(pixels(0.0, 30.0)), ["scroll 1"]); // 1.5 lines, half carried
-        assert_eq!(t.send(pixels(0.0, 10.0)), ["scroll 1"]); // 0.5 + 0.5
-        assert_eq!(t.send(pixels(0.0, -15.0)), NOTHING); // -0.75
-        assert_eq!(t.send(pixels(0.0, -30.0)), ["scroll -2"]); // -0.75 - 1.5
-        assert_eq!(t.send(lines(0.0, -3.0)), ["scroll -3"]); // -0.25 - 3
+        assert_eq!(t.send(pixels(0.0, 30.0)), ["scroll 1.5"]);
+        assert_eq!(t.send(pixels(0.0, -5.0)), ["scroll -0.25"]);
         assert_eq!(t.send(pixels(40.0, 5.0)), NOTHING); // sideways
+        // Twice the pixels for the same finger movement at 2x.
+        t.grid.scale = 2.0;
+        assert_eq!(t.send(pixels(0.0, 30.0)), ["scroll 0.75"]);
+        // A wheel moves whole lines.
+        assert_eq!(t.send(lines(0.0, 0.5)), NOTHING);
+        assert_eq!(t.send(lines(0.0, -3.5)), ["glide -3"]);
         // Not over the terminal: nothing.
         t.cursor = mouse::Cursor::Available(Point::ORIGIN);
         assert_eq!(t.send(lines(0.0, 5.0)), NOTHING);
+    }
+
+    #[test]
+    fn trackpad_pixels_add_up_to_lines_for_programs() {
+        let mut t = Term::new(TermMode::ALT_SCREEN);
+        assert_eq!(t.send(pixels(0.0, 30.0)), ["glide 1"]); // 1.5 lines, half carried
+        assert_eq!(t.send(pixels(0.0, 10.0)), ["glide 1"]); // 0.5 + 0.5
+        assert_eq!(t.send(pixels(0.0, -15.0)), NOTHING); // -0.75
+        assert_eq!(t.send(pixels(0.0, -30.0)), ["glide -2"]); // -0.75 - 1.5
+        assert_eq!(t.send(lines(0.0, -3.0)), ["glide -3"]); // -0.25 - 3
+    }
+
+    #[test]
+    fn a_click_finds_its_cell_between_two_lines() {
+        let press = |t: &mut Term| {
+            t.send(moved(3.0, 2.0)); // 5 points into row 2
+            t.send(button(true, mouse::Button::Left))
+        };
+        let mut t = Term::new(TermMode::empty());
+        assert_eq!(press(&mut t), ["select (3, 2)"]);
+        // The rows are drawn 16 points higher, so row 3 is under the pointer.
+        t.grid.up = 16.0;
+        t.send(button(false, mouse::Button::Left));
+        assert_eq!(press(&mut t), ["select (3, 3)"]);
+        // The line below the view shows at the bottom.
+        t.send(button(false, mouse::Button::Left));
+        t.send(moved(0.0, 23.0));
+        let last = t.send(button(true, mouse::Button::Left));
+        assert_eq!(last, ["select (0, 24)"]);
     }
 
     fn moved(col: f32, row: f32) -> Event {
@@ -478,10 +544,10 @@ mod tests {
         let mut t = Term::new(TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE);
         t.send(modifiers(Modifiers::SHIFT));
         // Shift keeps the click for selection instead of reporting it.
-        assert_eq!(t.send(button(true, mouse::Button::Left)), ["select"]);
+        assert_eq!(t.send(button(true, mouse::Button::Left)), ["select (0, 0)"]);
         assert_eq!(t.send(button(false, mouse::Button::Left)), ["select"]);
         let mut t = Term::new(TermMode::empty());
-        assert_eq!(t.send(button(true, mouse::Button::Left)), ["select"]);
+        assert_eq!(t.send(button(true, mouse::Button::Left)), ["select (0, 0)"]);
     }
 
     #[test]
@@ -497,7 +563,7 @@ mod tests {
                 &snapshot,
                 Layout::new(&node),
                 cursor,
-                CELL,
+                GRID,
                 &State::default(),
             )
         };

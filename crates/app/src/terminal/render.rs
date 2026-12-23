@@ -1,4 +1,4 @@
-//! Drawing a [`Snapshot`].
+//! Drawing a [`grammi_core::Snapshot`].
 //!
 //! It draws with `fill_quad` / `fill_text` instead of a `canvas::Cache`. Nearly
 //! every redraw follows a snapshot change (output, or the echo of a key), so a
@@ -16,7 +16,6 @@
 use std::f32::consts::TAU;
 use std::time::Instant;
 
-use grammi_core::Snapshot;
 use grammi_core::alacritty_terminal::index::{Column, Point as GridPoint};
 use grammi_core::alacritty_terminal::term::cell::{Cell, Flags};
 use grammi_core::alacritty_terminal::term::viewport_to_point;
@@ -27,9 +26,8 @@ use iced::alignment::Vertical;
 use iced::font::{Style, Weight};
 use iced::{Color, Font, Pixels, Point, Rectangle, Renderer, Size, border};
 
-use super::link;
-
-use super::{Look, Pill, colors};
+use super::input::Grid;
+use super::{Look, View, colors, link};
 
 /// One cell in logical pixels, measured from the font. The height is rounded to whole
 /// physical pixels so every row looks the same; the width stays the font's advance,
@@ -40,23 +38,70 @@ pub fn measure_cell(look: &Look, scale: f32) -> Size {
     Size::new(size.width, snap(size.height, scale).max(1.0 / scale))
 }
 
-/// Draw `snapshot` into `bounds`, one `cell` per grid cell. `focused`: the window has focus.
-/// `scale`: physical pixels per logical one. Cell edges and lines land on whole physical
-/// pixels, so they are sharp and neighbors share edges without seams.
-#[allow(clippy::too_many_arguments)]
-pub fn draw(
-    renderer: &mut Renderer,
-    bounds: Rectangle,
-    cell: Size,
-    snapshot: &Snapshot,
-    focused: bool,
-    look: &Look,
-    scale: f32,
-    dim: bool,
-    failed: &[usize],
-    pill: Option<&Pill>,
-) {
+/// Draw `view` over all of `bounds`, one `cell` per grid cell.
+pub fn draw(renderer: &mut Renderer, view: &View<'_>, bounds: Rectangle, cell: Size) {
     let start = Instant::now();
+    let (snapshot, theme) = (view.snapshot, &view.look.theme);
+    let named = |name| colors::resolve(ansi::Color::Named(name), &snapshot.colors, theme);
+    let background = named(NamedColor::Background);
+    fill(renderer, bounds, background);
+
+    let grid = view.grid(bounds, cell);
+    let height = snapshot.rows.len() as f32 * cell.height;
+    if grid.up > 0.0 {
+        // The first line and the one below the view stick out of the text area.
+        let area = Rectangle {
+            y: grid.origin.y,
+            height,
+            ..bounds
+        };
+        renderer.with_layer(area, |renderer| rows(renderer, view, bounds, grid));
+    } else {
+        rows(renderer, view, bounds, grid);
+    }
+
+    let offset = snapshot.display_offset as f32 - view.up;
+    if offset > 0.0 {
+        let (top, long) = thumb(offset, snapshot.rows.len(), snapshot.history_size, height);
+        let quad = Quad {
+            bounds: Rectangle {
+                x: bounds.x + bounds.width - THUMB - 2.0,
+                y: grid.origin.y + top,
+                width: THUMB,
+                height: long,
+            },
+            border: border::rounded(THUMB / 2.0),
+            ..Quad::default()
+        };
+        let color = named(NamedColor::Foreground).scale_alpha(0.35);
+        renderer.fill_quad(quad, color);
+    }
+    if view.shade > 0.0 {
+        // In a layer of its own: within one, text is drawn over every quad.
+        let shade = background.scale_alpha(0.35 * view.shade);
+        renderer.with_layer(bounds, |renderer| fill(renderer, bounds, shade));
+    }
+    let micros = start.elapsed().as_micros() as u64;
+    tracing::debug!(target: "grammi::render", micros, "draw");
+}
+
+/// Width of the mark that shows where a scrolled-back view is.
+const THUMB: f32 = 4.0;
+
+/// Top and height of the scroll mark in a track `height` long, for a view of `rows` lines
+/// that is `offset` lines up from the bottom of `history` more.
+fn thumb(offset: f32, rows: usize, history: usize, height: f32) -> (f32, f32) {
+    let (rows, history) = (rows as f32, history as f32);
+    // Tall enough to see however long the scrollback is.
+    let long = (height * rows / (rows + history)).max(24.0).min(height);
+    ((height - long) * (1.0 - offset / history), long)
+}
+
+/// The lines of `view`. Cell edges and lines land on whole physical pixels, so they are sharp
+/// and neighbors share edges without seams.
+fn rows(renderer: &mut Renderer, view: &View<'_>, bounds: Rectangle, grid: Grid) {
+    let (snapshot, look, scale, cell) = (view.snapshot, view.look, view.scale, grid.cell);
+    let (left, top) = (grid.origin.x, grid.origin.y - grid.up);
     let (palette, theme) = (&snapshot.colors, &look.theme);
     let named = |name| colors::resolve(ansi::Color::Named(name), palette, theme);
     let (default_bg, cursor_color) = (named(NamedColor::Background), named(NamedColor::Cursor));
@@ -64,7 +109,7 @@ pub fn draw(
     // shortcut: each column edge snaps on its own, so a cell can be one physical pixel
     // narrower than the next. Move to one integer cell width, and place glyphs per cell,
     // if backgrounds stop lining up with the text.
-    let x = |col: usize| snap(bounds.x + col as f32 * cell.width, scale);
+    let x = |col: usize| snap(left + col as f32 * cell.width, scale);
     // Row, columns (two on a wide char) and shape; without focus it is always hollow.
     // A blinking cursor is hidden in the off phase of the blink.
     let cursor = snapshot.cursor;
@@ -73,7 +118,7 @@ pub fn draw(
     let cursor = cursor.map(|k| {
         let under = snapshot.rows.get(k.row).and_then(|cells| cells.get(k.col));
         let wide = under.is_some_and(|c| c.flags.contains(Flags::WIDE_CHAR));
-        let shape = if focused {
+        let shape = if view.focused {
             k.shape
         } else {
             CursorShape::HollowBlock
@@ -84,17 +129,18 @@ pub fn draw(
     let mut quads: Vec<(Rectangle, Color)> = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
 
-    for (row, cells) in snapshot.rows.iter().enumerate() {
-        let y = snap(bounds.y + row as f32 * cell.height, scale);
-        if failed.contains(&row) {
+    let below = (grid.up > 0.0).then_some(&snapshot.below);
+    for (row, cells) in snapshot.rows.iter().chain(below).enumerate() {
+        let y = snap(top + row as f32 * cell.height, scale);
+        if view.failed.contains(&row) {
             // In the left padding, beside the prompt, so it does not cover the glyph.
             let red = named(NamedColor::Red);
             let height = cell.height * 0.55;
             quads.push((
                 Rectangle {
-                    x: bounds.x,
+                    x: (left - 8.0).max(bounds.x),
                     y: y + (cell.height - height) / 2.0,
-                    width: 4.0,
+                    width: 3.0,
                     height,
                 },
                 red,
@@ -191,7 +237,7 @@ pub fn draw(
         }
         for run in runs.drain(..) {
             // Unsnapped: glyphs sit where the font's advances put them, on the exact grid.
-            let x = bounds.x + (run.col as f32 + run.cells as f32 / 2.0) * cell.width;
+            let x = left + (run.col as f32 + run.cells as f32 / 2.0) * cell.width;
             renderer.fill_text(
                 text(run.text, run.font, look),
                 Point::new(x, y),
@@ -200,25 +246,30 @@ pub fn draw(
             );
         }
         // `snapshot.cursor`, not the blinking one: the pill must not blink with it.
-        if let Some(pill) = pill.filter(|_| snapshot.cursor.is_some_and(|k| k.row == row)) {
+        let line = snapshot.cursor.filter(|k| k.row == row);
+        if let (Some(pill), Some(line)) = (&view.pill, line) {
             // One cell of padding each side.
             // shortcut: counts chars as cells; measure the text if wide branch names overflow.
             let n = pill.label.chars().count() + 2;
-            // Only over blank cells, with one more blank before it: typed text hides the pill.
-            let free = cells.len().checked_sub(n + 1).map(|from| &cells[from..]);
-            if free.is_some_and(|cells| cells.iter().all(|c| c.c == ' ')) {
-                let (left, inset) = (x(cells.len() - n), cell.height * 0.08);
+            // Only over blank cells, with one more blank before it: typed text and the cursor
+            // hide the pill.
+            let from = cells
+                .len()
+                .checked_sub(n + 1)
+                .filter(|&from| line.col < from);
+            if from.is_some_and(|from| cells[from..].iter().all(|c| c.c == ' ')) {
+                let (start, inset) = (x(cells.len() - n), cell.height * 0.08);
                 let height = cell.height - 2.0 * inset;
                 let quad = Quad {
                     bounds: Rectangle::new(
-                        Point::new(left, y + inset),
-                        Size::new(x(cells.len()) - left, height),
+                        Point::new(start, y + inset),
+                        Size::new(x(cells.len()) - start, height),
                     ),
                     border: border::rounded(height / 2.0),
                     ..Quad::default()
                 };
                 renderer.fill_quad(quad, pill.fill);
-                let middle = bounds.x + (cells.len() as f32 - n as f32 / 2.0) * cell.width;
+                let middle = left + (cells.len() as f32 - n as f32 / 2.0) * cell.width;
                 renderer.fill_text(
                     text(pill.label.clone(), look.font, look),
                     Point::new(middle, y),
@@ -228,18 +279,6 @@ pub fn draw(
             }
         }
     }
-    if dim {
-        fill(
-            renderer,
-            bounds,
-            Color {
-                a: 0.18,
-                ..Color::BLACK
-            },
-        );
-    }
-    let micros = start.elapsed().as_micros() as u64;
-    tracing::debug!(target: "grammi::render", micros, "draw");
 }
 
 fn fill(renderer: &mut Renderer, bounds: Rectangle, color: Color) {
@@ -325,7 +364,7 @@ fn stroke(font_size: f32, scale: f32) -> f32 {
 }
 
 /// `v` moved to the nearest physical pixel edge.
-fn snap(v: f32, scale: f32) -> f32 {
+pub fn snap(v: f32, scale: f32) -> f32 {
     (v * scale).round() / scale
 }
 
@@ -698,6 +737,16 @@ mod tests {
         let mut curl = Vec::new();
         underline(Flags::UNDERCURL, CELL, 0.5, 0.5, |r| curl.push(r));
         assert_eq!(curl.len(), 16);
+    }
+
+    #[test]
+    fn the_scroll_mark_runs_from_the_bottom_to_the_top() {
+        // 25 lines on screen and 75 above them: a quarter of the track.
+        assert_eq!(thumb(75.0, 25, 75, 400.0), (0.0, 100.0));
+        assert_eq!(thumb(37.5, 25, 75, 400.0), (150.0, 100.0));
+        assert_eq!(thumb(0.0, 25, 75, 400.0), (300.0, 100.0));
+        // Never too short to see, and it still reaches the top.
+        assert_eq!(thumb(10_000.0, 25, 10_000, 400.0), (0.0, 24.0));
     }
 
     #[test]
