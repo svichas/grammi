@@ -131,7 +131,7 @@ Smoke tests:
 
 ## M7 Performance and polish (human checkpoint)
 - [ ] Every budget measured; hot paths profiled
-- [ ] `.app` bundle: `scripts/bundle.sh` builds `target/release/grammi.app` with its Info.plist, so it opens without a Terminal window (a script, not `cargo-bundle`: nothing to install). Still missing: the icon
+- [x] `.app` bundle: `scripts/bundle.sh` builds `target/release/grammi.app` with its Info.plist and icon, so it opens without a Terminal window (a script, not `cargo-bundle`: nothing to install). The icon is `assets/icon.svg`, rendered to `.icns` by `scripts/icon.swift` and `iconutil`
 - [ ] README: install, run, keybindings, config reference
 
 ## Budgets

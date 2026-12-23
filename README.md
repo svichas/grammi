@@ -115,8 +115,8 @@ crates/core/      PTY, reader/writer threads, OSC 133/7 scanner, terminal state 
 crates/features/  command index (SQLite), history import, fuzzy finder, snippets, SSH hosts, git status
 crates/app/       the iced app: window, tabs, splits, rendering, input, config, themes, palette
 shell/zsh/        ZDOTDIR shims and hooks, embedded in the binary
-assets/           bundled JetBrains Mono font, default config, example theme
-scripts/          check.sh, bundle.sh, bench scripts
+assets/           bundled JetBrains Mono font, app icon, default config, example theme
+scripts/          check.sh, bundle.sh, icon.swift, bench scripts
 docs/             ARCHITECTURE, DECISIONS, PROGRESS, KEYBINDINGS
 ```
 
